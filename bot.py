@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rishu Download bot for Render. Set BOT_TOKEN env var in Render dashboard."""
-import json, os, re, subprocess, sys, tempfile, threading, time, urllib.request, uuid
+import json, os, re, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, uuid, xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TOKEN = os.environ["BOT_TOKEN"]
@@ -56,6 +56,44 @@ def handle(msg):
         except Exception:
             api("sendMessage", {"chat_id": chat_id, "text": "❌ Video bhejne mein dikkat aayi."})
 
+
+OWNER_ID = 7756901807
+NEWS_QUERIES = ["OTT offer India Netflix Prime Hotstar discount",
+                "OTT subscription offer India new plan",
+                "JioHotstar Netflix Prime Video offer India"]
+seen_news = set()
+
+def fetch_news():
+    items = []
+    for q in NEWS_QUERIES:
+        url = "https://news.google.com/rss/search?q=" + urllib.parse.quote(q) + "&hl=en-IN&gl=IN&ceid=IN:en"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            root = ET.fromstring(urllib.request.urlopen(req, timeout=30).read())
+            for it in root.iter("item"):
+                title = (it.findtext("title") or "").strip()
+                link = (it.findtext("link") or "").strip()
+                if title and link and link not in seen_news:
+                    items.append((title, link))
+        except Exception as e:
+            print("news fetch error", e, flush=True)
+    return items
+
+def news_loop():
+    # first pass: mark existing as seen, send only fresh ones after
+    for _, link in fetch_news():
+        seen_news.add(link)
+    print("news watcher started, seen", len(seen_news), flush=True)
+    while True:
+        time.sleep(300)
+        try:
+            for title, link in fetch_news()[:5]:
+                seen_news.add(link)
+                api("sendMessage", {"chat_id": OWNER_ID, "text":
+                    f"🔥 Naya OTT Offer/News!\n\n{title}\n\n{link}"})
+        except Exception as e:
+            print("news loop error", e, flush=True)
+
 def poll():
     offset = 0
     while True:
@@ -80,4 +118,5 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=poll, daemon=True).start()
+    threading.Thread(target=news_loop, daemon=True).start()
     HTTPServer(("0.0.0.0", int(os.environ.get("PORT", 10000))), H).serve_forever()
