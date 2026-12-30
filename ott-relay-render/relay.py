@@ -1023,7 +1023,7 @@ def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
     if state["admin_offset"] is None:
         # Pehli baar: purane pending command ignore karo, warna admin bot
         # chalu hote hi purani baat par price/stock badal sakta hai
-        data = telegram_call(bot, "getUpdates", {
+        data = telegram_call(helper, "getUpdates", {
             "offset": -1, "timeout": 0, "limit": 1, "allowed_updates": ["message"],
         })
         results = data.get("result") or []
@@ -1032,7 +1032,7 @@ def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
         print("admin bot updates initialized offset=%s" % state["admin_offset"], flush=True)
         return True
 
-    data = telegram_call(bot, "getUpdates", {
+    data = telegram_call(helper, "getUpdates", {
         "offset": state["admin_offset"], "timeout": 0, "limit": 100,
         "allowed_updates": ["message"],
     })
@@ -1301,7 +1301,7 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None):
     if state.get("offset") is None:
         # Pehli baar: purane pending update ignore karo, warna relay chalu
         # hote hi purane reply/message achanak customer ko ja sakte hain
-        data = telegram_call(bot, "getUpdates", {
+        data = telegram_call(helper, "getUpdates", {
             "offset": -1, "timeout": 0, "limit": 1, "allowed_updates": ["message"],
         })
         results = data.get("result") or []
@@ -1310,7 +1310,7 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None):
         print("bot updates initialized offset=%s" % state["offset"], flush=True)
         return True
 
-    data = telegram_call(bot, "getUpdates", {
+    data = telegram_call(helper, "getUpdates", {
         "offset": state["offset"], "timeout": 0, "limit": 100,
         "allowed_updates": ["message"],
     })
