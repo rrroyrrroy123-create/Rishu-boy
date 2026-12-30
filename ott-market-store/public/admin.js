@@ -18,7 +18,7 @@ function showPanel() {
 }
 // Session khatm ho gaya ho to chup-chaap fail hone ki jagah login par wapas bhejo
 function sessionExpired() {
-  alert('Login session khatm ho gaya hai. Dobara login karo.');
+  alert('Your login session has ended. Please log in again.');
   location.reload();
 }
 
@@ -37,7 +37,7 @@ function showOtpForm(challengeId) {
   document.getElementById('loginForm').classList.add('hidden');
   document.getElementById('otpForm').classList.remove('hidden');
   const msg = document.getElementById('otpMsg');
-  msg.textContent = '📲 Password sahi hai. Telegram par 6-digit OTP bheja gaya hai — 5 minute ke andar yahan dalo. OTP na aaye to "Dobara Password Dalo" dabakar naya OTP banao.';
+  msg.textContent = '📲 Password is correct. A 6-digit OTP has been sent on Telegram — enter it here within 5 minutes. If you do not get the OTP, tap "Enter Password Again" to get a new OTP.';
   msg.classList.remove('hidden');
   document.getElementById('otp').value = '';
   document.getElementById('otp').focus();
@@ -64,7 +64,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       body: JSON.stringify({ password: document.getElementById('password').value })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Login fail ho gaya.');
+    if (!res.ok) throw new Error(data.error || 'Login failed.');
     document.getElementById('password').value = '';
     if (data.otpRequired) {
       showOtpForm(data.challengeId);
@@ -96,7 +96,7 @@ document.getElementById('otpForm').addEventListener('submit', async (e) => {
     if (!res.ok) {
       // OTP expire/band ho gaya to wapas password wale form par le jao
       if (data.challengeExpired) showPasswordForm();
-      throw new Error(data.error || 'OTP verify nahi hua. Dobara try karo.');
+      throw new Error(data.error || 'Could not verify the OTP. Please try again.');
     }
     csrfToken = data.csrfToken;
     otpChallengeId = '';
@@ -128,7 +128,7 @@ async function loadProducts() {
     const data = await res.json();
     productsCache = Array.isArray(data.products) ? data.products : [];
   } catch {
-    listEl.innerHTML = '<p class="danger">Products load nahi hue. Page refresh karo.</p>';
+    listEl.innerHTML = '<p class="danger">Could not load products. Please refresh the page.</p>';
     return;
   }
   listEl.innerHTML = productsCache.map((p) => `
@@ -138,7 +138,7 @@ async function loadProducts() {
         <button type="button" class="small-btn" data-edit="${esc(p.id)}">Edit</button>
         <button type="button" class="small-btn danger" data-delete="${esc(p.id)}">Delete</button>
       </span>
-    </div>`).join('') || '<p>Koi product nahi hai.</p>';
+    </div>`).join('') || '<p>No products yet.</p>';
 }
 
 document.getElementById('productList').addEventListener('click', async (e) => {
@@ -159,21 +159,21 @@ document.getElementById('productList').addEventListener('click', async (e) => {
     document.getElementById('pDesc').value = p.desc || '';
     document.getElementById('pLogo').value = p.logo || '';
     document.getElementById('pStock').value = Number.isFinite(p.stock) ? p.stock : 0;
-    document.getElementById('productMsg').textContent = `✏️ "${p.name}" edit ho raha hai — ID badloge to naya product ban jayega, purana bhi rahega.`;
+    document.getElementById('productMsg').textContent = `✏️ You are editing "${p.name}" — if you change the ID, a new product will be created and the old one will stay.`;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   if (deleteBtn) {
     const p = productsCache.find((x) => x.id === deleteBtn.dataset.delete);
-    if (!confirm(`"${p ? p.name : deleteBtn.dataset.delete}" delete kar dun? Ye wapas nahi aayega.`)) return;
+    if (!confirm(`Delete "${p ? p.name : deleteBtn.dataset.delete}"? This cannot be undone.`)) return;
     try {
       const res = await fetch('/api/admin/products/' + encodeURIComponent(deleteBtn.dataset.delete), {
         method: 'DELETE', headers: adminHeaders()
       });
       if (res.status === 401 || res.status === 403) return sessionExpired();
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) alert('❌ ' + (data.error || 'Delete fail ho gaya.'));
+      if (!res.ok) alert('❌ ' + (data.error || 'Delete failed.'));
     } catch {
-      alert('❌ Delete fail ho gaya. Internet check karke dobara try karo.');
+      alert('❌ Delete failed. Please check your internet and try again.');
     }
     loadProducts();
   }
@@ -211,10 +211,10 @@ document.getElementById('productForm').addEventListener('submit', async (e) => {
     });
     if (res.status === 401 || res.status === 403) return sessionExpired();
     const data = await res.json().catch(() => ({}));
-    document.getElementById('productMsg').textContent = res.ok ? '✅ Product save ho gaya.' : '❌ ' + (data.error || 'Save fail ho gaya.');
-    if (res.ok) { clearProductForm(); document.getElementById('productMsg').textContent = '✅ Product save ho gaya.'; loadProducts(); }
+    document.getElementById('productMsg').textContent = res.ok ? '✅ Product saved.' : '❌ ' + (data.error || 'Save failed.');
+    if (res.ok) { clearProductForm(); document.getElementById('productMsg').textContent = '✅ Product saved.'; loadProducts(); }
   } catch {
-    document.getElementById('productMsg').textContent = '❌ Save fail ho gaya. Internet check karke dobara try karo.';
+    document.getElementById('productMsg').textContent = '❌ Save failed. Please check your internet and try again.';
   } finally {
     btn.disabled = false;
   }
@@ -241,7 +241,7 @@ async function loadOrders() {
     if (!res.ok) throw new Error('load fail');
     data = await res.json();
   } catch {
-    listEl.innerHTML = '<p class="danger">Orders load nahi hue. Refresh dabao.</p>';
+    listEl.innerHTML = '<p class="danger">Could not load orders. Please tap Refresh.</p>';
     return;
   }
   listEl.innerHTML = (data.orders || []).map((o) => `
@@ -256,7 +256,7 @@ async function loadOrders() {
         ${['Pending', 'Paid', 'Confirmed', 'Delivered', 'Cancelled'].map((s) =>
           `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}
       </select>
-    </div>`).join('') || '<p>Abhi koi order nahi aaya.</p>';
+    </div>`).join('') || '<p>No orders yet.</p>';
 }
 document.getElementById('refreshOrders').addEventListener('click', loadOrders);
 document.getElementById('orderList').addEventListener('change', async (e) => {
@@ -270,10 +270,10 @@ document.getElementById('orderList').addEventListener('change', async (e) => {
     if (res.status === 401 || res.status === 403) return sessionExpired();
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      alert('❌ ' + (data.error || 'Status badal nahi paya.'));
+      alert('❌ ' + (data.error || 'Could not change the status.'));
     }
   } catch {
-    alert('❌ Status badal nahi paya. Internet check karke dobara try karo.');
+    alert('❌ Could not change the status. Please check your internet and try again.');
   } finally {
     select.disabled = false;
   }

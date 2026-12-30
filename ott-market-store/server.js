@@ -63,15 +63,15 @@ if (ADMIN_PASSWORD_HASH && !/^scrypt\$[0-9a-fA-F]+\$[0-9a-fA-F]+$/.test(ADMIN_PA
 // ---------- Seed data ----------
 const seed = {
   products: [
-    { id: 'netflix', logo: 'logos/netflix.png', stock: 5, name: 'Netflix Premium', plan: '1 Month', price: 149, mrp: 649, category: 'OTT', badge: 'HOT', color: '#e50914', letter: 'N', desc: '4K plan, TV + mobile par chalega. Delivery Telegram par.' },
-    { id: 'prime', logo: 'logos/prime.png', stock: 8, name: 'Prime Video', plan: '1 Month', price: 99, mrp: 299, category: 'OTT', badge: '', color: '#00a8e1', letter: 'P', desc: 'Movies, web series aur live cricket ek hi plan mein.' },
-    { id: 'hotstar', logo: 'logos/hotstar.png', stock: 12, name: 'JioHotstar Premium', plan: '1 Month', price: 79, mrp: 299, category: 'OTT', badge: 'NEW', color: '#1f80e0', letter: 'H', desc: 'IPL, movies aur premium shows ke liye best deal.' },
-    { id: 'spotify', logo: 'logos/spotify.png', stock: 3, name: 'Spotify Premium', plan: '1 Month', price: 89, mrp: 179, category: 'Music', badge: '', color: '#1db954', letter: 'S', desc: 'Ad-free music, offline download ke saath.' },
-    { id: 'youtube', logo: 'logos/youtube.png', stock: 10, name: 'YouTube Premium', plan: '1 Month', price: 99, mrp: 149, category: 'Music', badge: '', color: '#ff0033', letter: 'Y', desc: 'Bina ads video, background play aur YouTube Music.' },
-    { id: 'canva', logo: 'logos/canva.png', stock: 15, name: 'Canva Pro', plan: '1 Year', price: 199, mrp: 3999, category: 'Software', badge: 'BEST', color: '#7d2ae8', letter: 'C', desc: 'Premium templates, background remover aur brand kit.' },
-    { id: 'chatgpt', logo: 'logos/chatgpt.png', stock: 4, name: 'ChatGPT Plus', plan: '1 Month', price: 499, mrp: 1950, category: 'Software', badge: '', color: '#10a37f', letter: 'AI', desc: 'Latest AI model, fast reply aur image generation.' },
-    { id: 'office', logo: 'logos/office.png', stock: 6, name: 'Office 365', plan: '1 Year', price: 1299, mrp: 4899, category: 'Software', badge: '', color: '#d83b01', letter: 'O', desc: 'Word, Excel, PowerPoint aur 1TB OneDrive storage.' },
-    { id: 'photoshop', logo: 'logos/photoshop.png', stock: 0, name: 'Photoshop 2024', plan: 'Lifetime', price: 299, mrp: 1675, category: 'Software', badge: '', color: '#31a8ff', letter: 'Ps', desc: 'Photo editing ke liye full version setup guide ke saath.' }
+    { id: 'netflix', logo: 'logos/netflix.png', stock: 5, name: 'Netflix Premium', plan: '1 Month', price: 149, mrp: 649, category: 'OTT', badge: 'HOT', color: '#e50914', letter: 'N', desc: '4K plan. Works on TV and mobile. Delivery on Telegram.' },
+    { id: 'prime', logo: 'logos/prime.png', stock: 8, name: 'Prime Video', plan: '1 Month', price: 99, mrp: 299, category: 'OTT', badge: '', color: '#00a8e1', letter: 'P', desc: 'Movies, web series and live cricket in one plan.' },
+    { id: 'hotstar', logo: 'logos/hotstar.png', stock: 12, name: 'JioHotstar Premium', plan: '1 Month', price: 79, mrp: 299, category: 'OTT', badge: 'NEW', color: '#1f80e0', letter: 'H', desc: 'Best deal for IPL, movies and premium shows.' },
+    { id: 'spotify', logo: 'logos/spotify.png', stock: 3, name: 'Spotify Premium', plan: '1 Month', price: 89, mrp: 179, category: 'Music', badge: '', color: '#1db954', letter: 'S', desc: 'Ad-free music with offline download.' },
+    { id: 'youtube', logo: 'logos/youtube.png', stock: 10, name: 'YouTube Premium', plan: '1 Month', price: 99, mrp: 149, category: 'Music', badge: '', color: '#ff0033', letter: 'Y', desc: 'Videos with no ads, background play and YouTube Music.' },
+    { id: 'canva', logo: 'logos/canva.png', stock: 15, name: 'Canva Pro', plan: '1 Year', price: 199, mrp: 3999, category: 'Software', badge: 'BEST', color: '#7d2ae8', letter: 'C', desc: 'Premium templates, background remover and brand kit.' },
+    { id: 'chatgpt', logo: 'logos/chatgpt.png', stock: 4, name: 'ChatGPT Plus', plan: '1 Month', price: 499, mrp: 1950, category: 'Software', badge: '', color: '#10a37f', letter: 'AI', desc: 'Latest AI model, fast replies and image generation.' },
+    { id: 'office', logo: 'logos/office.png', stock: 6, name: 'Office 365', plan: '1 Year', price: 1299, mrp: 4899, category: 'Software', badge: '', color: '#d83b01', letter: 'O', desc: 'Word, Excel, PowerPoint and 1TB OneDrive storage.' },
+    { id: 'photoshop', logo: 'logos/photoshop.png', stock: 0, name: 'Photoshop 2024', plan: 'Lifetime', price: 299, mrp: 1675, category: 'Software', badge: '', color: '#31a8ff', letter: 'Ps', desc: 'Full version for photo editing, with a setup guide.' }
   ],
   orders: []
 };
@@ -264,7 +264,7 @@ function cleanText(value, max) {
 }
 const CATEGORIES = ['OTT', 'Music', 'Software', 'Other'];
 const ORDER_STATUSES = ['Pending', 'Paid', 'Confirmed', 'Delivered', 'Cancelled'];
-const PAYMENT_METHODS = ['Telegram Payment', 'UPI', 'Telegram par confirm karunga'];
+const PAYMENT_METHODS = ['Telegram Payment', 'UPI', 'Confirm on Telegram'];
 
 // Contact validation: ya to sahi Indian mobile number, ya Telegram username.
 // Mobile: exactly 10 digit, pehla digit 6-9, obvious fake pattern reject.
@@ -308,7 +308,7 @@ function normalizeContact(raw) {
   if (isFakeMobile(digits)) return null;
   return '+91' + digits;
 }
-const CONTACT_ERROR = 'Sahi 10-digit mobile number dalo (6-9 se shuru hone wala, jaise 98765 43210) ya apna Telegram username dalo.';
+const CONTACT_ERROR = 'Please enter a correct 10-digit mobile number (starting with 6-9, like 98765 43210) or your Telegram username.';
 
 // ---------- HTTP helpers ----------
 const SECURITY_HEADERS = {
@@ -332,7 +332,7 @@ function sendJSON(res, code, obj, extraHeaders = {}) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     if (!String(req.headers['content-type'] || '').includes('application/json')) {
-      return reject(Object.assign(new Error('JSON chahiye'), { status: 415 }));
+      return reject(Object.assign(new Error('JSON is required'), { status: 415 }));
     }
     let size = 0;
     let tooLarge = false;
@@ -345,9 +345,9 @@ function readBody(req) {
       chunks.push(chunk);
     });
     req.on('end', () => {
-      if (tooLarge) return reject(Object.assign(new Error('Data bahut bada hai'), { status: 413 }));
+      if (tooLarge) return reject(Object.assign(new Error('Data is too large'), { status: 413 }));
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
-      catch { reject(Object.assign(new Error('Galat data'), { status: 400 })); }
+      catch { reject(Object.assign(new Error('Wrong data'), { status: 400 })); }
     });
     req.on('error', reject);
   });
@@ -511,13 +511,13 @@ async function handleTelegramWebhook(req, res) {
       if (match) {
         const order = db.orders.find((o) => o.id === match[1]);
         if (!order) {
-          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Ye order nahi mila. Website se dobara order karo.' });
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'We could not find this order. Please order again from the website.' });
         } else if (order.paymentStatus === 'paid') {
-          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: `Order ${order.id} ka payment pehle hi ho chuka hai ✅` });
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: `Payment for order ${order.id} is already done ✅` });
         } else if (order.status === 'Cancelled') {
-          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: `Order ${order.id} cancel ho chuka hai, iska payment mat karo. Naya order website se karo.` });
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: `Order ${order.id} is cancelled. Please do not pay for it. Please place a new order on the website.` });
         } else if (!PAYMENT_ENABLED) {
-          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Payment abhi setup ho raha hai. Thodi der baad try karo.' });
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Payment is being set up. Please try again after some time.' });
         } else {
           order.telegramChatId = message.chat.id;
           order.paymentStatus = 'invoice_sent';
@@ -528,7 +528,7 @@ async function handleTelegramWebhook(req, res) {
         return sendJSON(res, 200, { ok: true });
       }
       if (/^\/start/.test(message.text)) {
-        await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Namaste! OTT MARKET se order karne ke baad payment ke liye yahin invoice aayega.' });
+        await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Hello! After you order from OTT MARKET, your payment invoice will come here.' });
         return sendJSON(res, 200, { ok: true });
       }
     }
@@ -543,7 +543,7 @@ async function handleTelegramWebhook(req, res) {
       await telegramAPI('answerPreCheckoutQuery', {
         pre_checkout_query_id: query.id,
         ok: valid,
-        ...(valid ? {} : { error_message: 'Order verify nahi hua. Website se dobara order karo.' })
+        ...(valid ? {} : { error_message: 'We could not verify your order. Please order again from the website.' })
       });
       audit('pre_checkout', { orderId: orderId || null, valid });
       return sendJSON(res, 200, { ok: true });
@@ -598,7 +598,7 @@ async function handleTelegramWebhook(req, res) {
       audit('payment_paid', { orderId: order.id, total: order.total, wasCancelled });
       await telegramAPI('sendMessage', {
         chat_id: message.chat.id,
-        text: `Payment mil gaya ✅\nOrder ID: ${order.id}\nTotal: ₹${order.total}\nPlan ki details jald hi isi chat par bheji jayengi.`
+        text: `Payment received ✅\nOrder ID: ${order.id}\nTotal: ₹${order.total}\nYour plan details will be sent in this chat soon.`
       });
       await notifyAdmin(orderBillMessage(order,
         '💰 PAID Order — OTT MARKET\nPayment mil gaya hai, ab delivery karo.',
@@ -660,10 +660,10 @@ function saveProduct(body) {
       : (existing && Number.isFinite(existing.stock) ? existing.stock : 0)
   };
   if (!product.name || !(product.price >= 1 && product.price <= 100000) || product.mrp < 0 || product.mrp > 1000000) {
-    return { error: 'Naam aur sahi price zaroori hai.' };
+    return { error: 'Please enter a name and a correct price.' };
   }
   if (product.mrp && product.mrp < product.price) {
-    return { error: 'MRP price se kam nahi ho sakta. MRP sahi dalo ya khali chhodo.' };
+    return { error: 'MRP cannot be less than the price. Please enter a correct MRP or leave it empty.' };
   }
   if (existing && !product.logo) product.logo = existing.logo || '';
   if (i >= 0) db.products[i] = product; else db.products.push(product);
@@ -691,7 +691,7 @@ function changeOrderStatus(order, newStatus) {
     for (const item of order.items) {
       const product = db.products.find((x) => x.id === item.id);
       if (product && (product.stock || 0) < item.qty) {
-        return { error: `${product.name} ka stock kam hai (${product.stock || 0} bacha hai). Pehle stock badhao, phir order chalu karo.` };
+        return { error: `${product.name} has low stock (only ${product.stock || 0} left). Please add more stock first, then continue with the order.` };
       }
     }
     for (const item of order.items) {
@@ -854,7 +854,7 @@ const server = http.createServer(async (req, res) => {
     // 429 milne par woh service ko band samajh kar restart kar sakta hai
     if (p === '/healthz') return sendJSON(res, 200, { ok: true });
 
-    if (!rateLimit(`all:${ip}`, 600, 15 * 60 * 1000)) return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+    if (!rateLimit(`all:${ip}`, 600, 15 * 60 * 1000)) return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
 
     if (p === '/api/config' && req.method === 'GET') {
       return sendJSON(res, 200, {
@@ -875,17 +875,17 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/orders' && req.method === 'POST') {
       const body = await readBody(req);
-      if (body.website) return sendJSON(res, 400, { error: 'Order nahi ho paya.' }); // honeypot: bot pakda gaya
+      if (body.website) return sendJSON(res, 400, { error: 'Your order could not be placed.' }); // honeypot: bot pakda gaya
       const name = cleanText(body.name, 60);
       const contact = normalizeContact(body.contact);
       const note = cleanText(body.note, 200);
-      let payment = PAYMENT_METHODS.includes(body.payment) ? body.payment : 'Telegram par confirm karunga';
+      let payment = PAYMENT_METHODS.includes(body.payment) ? body.payment : 'Confirm on Telegram';
       // Telegram payment setup hi nahi hai to customer ko invoice ka jhootha
       // bharosa mat do — order normal confirm wale flow mein chala jayega
-      if (payment === 'Telegram Payment' && !PAYMENT_ENABLED) payment = 'Telegram par confirm karunga';
+      if (payment === 'Telegram Payment' && !PAYMENT_ENABLED) payment = 'Confirm on Telegram';
       const items = Array.isArray(body.items) ? body.items.slice(0, 20) : [];
       if (name.length < 2 || !items.length) {
-        return sendJSON(res, 400, { error: 'Naam aur kam se kam ek product zaroori hai.' });
+        return sendJSON(res, 400, { error: 'Please enter your name and add at least one product.' });
       }
       if (!contact) return sendJSON(res, 400, { error: CONTACT_ERROR });
       // Ek hi product baar-baar bhejne par quantity pehle jodo, warna
@@ -904,16 +904,16 @@ const server = http.createServer(async (req, res) => {
         if (!product) continue;
         const qty = Math.min(5, rawQty); // ek product zyada se zyada 5
         const stock = Number.isFinite(product.stock) ? product.stock : 0;
-        if (stock <= 0) return sendJSON(res, 400, { error: `${product.name} abhi out of stock hai.` });
-        if (qty > stock) return sendJSON(res, 400, { error: `${product.name} sirf ${stock} bache hain, utne hi order karo.` });
+        if (stock <= 0) return sendJSON(res, 400, { error: `${product.name} is out of stock right now.` });
+        if (qty > stock) return sendJSON(res, 400, { error: `Only ${stock} of ${product.name} are left. Please order that many or less.` });
         orderItems.push({ id: product.id, name: product.name, plan: product.plan, price: product.price, qty });
         total += product.price * qty;
       }
-      if (!orderItems.length) return sendJSON(res, 400, { error: 'Product nahi mila. Page refresh karke dobara try karo.' });
+      if (!orderItems.length) return sendJSON(res, 400, { error: 'Product not found. Please refresh the page and try again.' });
       // Order limit sirf successful order par gino — galat number/form ki
       // galti par customer ek ghante ke liye lock nahi hona chahiye
       if (!rateLimitCheck(`orders:${ip}`, 10, 60 * 60 * 1000)) {
-        return sendJSON(res, 429, { error: 'Bahut saare order ho gaye. Ek ghante baad try karo.' });
+        return sendJSON(res, 429, { error: 'Too many orders. Please try again after one hour.' });
       }
       rateLimitHit(`orders:${ip}`);
       // Stock reserve kar do, taaki ek hi plan do logo ko na bik jaye
@@ -951,11 +951,11 @@ const server = http.createServer(async (req, res) => {
       // Poller har ~10 second mein aata hai (6/min), 60/min limit use block nahi karegi
       if (!rateLimit(`otp-relay:${ip}`, 60, 60 * 1000)) {
         audit('admin_otp_relay_rate_limited', { ip });
-        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+        return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
       }
       if (!relaySecretOk(req)) {
         audit('admin_otp_relay_rejected', { ip });
-        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+        return sendJSON(res, 401, { error: 'Wrong relay secret.' });
       }
       const now = Date.now();
       const pending = [];
@@ -983,14 +983,14 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/admin/otp/ack' && req.method === 'POST') {
       if (!rateLimit(`otp-relay:${ip}`, 60, 60 * 1000)) {
         audit('admin_otp_relay_rate_limited', { ip });
-        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+        return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
       }
       if (!relaySecretOk(req)) {
         audit('admin_otp_relay_rejected', { ip });
-        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+        return sendJSON(res, 401, { error: 'Wrong relay secret.' });
       }
       const ids = parseAckIds(await readBody(req));
-      if (!ids) return sendJSON(res, 400, { error: 'Galat data.' });
+      if (!ids) return sendJSON(res, 400, { error: 'Wrong data.' });
       let acked = 0;
       for (const challengeId of ids) {
         if (!/^[a-f0-9]{64}$/.test(challengeId)) continue;
@@ -1009,11 +1009,11 @@ const server = http.createServer(async (req, res) => {
       // OTP relay jaisi hi rate limit — poller har ~10 second mein aata hai
       if (!rateLimit(`notify-relay:${ip}`, 60, 60 * 1000)) {
         audit('admin_notify_relay_rate_limited', { ip });
-        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+        return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
       }
       if (!relaySecretOk(req)) {
         audit('admin_notify_relay_rejected', { ip });
-        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+        return sendJSON(res, 401, { error: 'Wrong relay secret.' });
       }
       const now = new Date().toISOString();
       const pending = pendingNotifications.map((entry) => {
@@ -1030,14 +1030,14 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/admin/notify/ack' && req.method === 'POST') {
       if (!rateLimit(`notify-relay:${ip}`, 60, 60 * 1000)) {
         audit('admin_notify_relay_rate_limited', { ip });
-        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+        return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
       }
       if (!relaySecretOk(req)) {
         audit('admin_notify_relay_rejected', { ip });
-        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+        return sendJSON(res, 401, { error: 'Wrong relay secret.' });
       }
       const ids = parseAckIds(await readBody(req));
-      if (!ids) return sendJSON(res, 400, { error: 'Galat data.' });
+      if (!ids) return sendJSON(res, 400, { error: 'Wrong data.' });
       const idSet = new Set(ids);
       let acked = 0;
       for (let i = pendingNotifications.length - 1; i >= 0; i--) {
@@ -1058,11 +1058,11 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/admin/relay/')) {
       if (!rateLimit(`admin-relay:${ip}`, 60, 60 * 1000)) {
         audit('admin_relay_rate_limited', { ip });
-        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+        return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
       }
       if (!relaySecretOk(req)) {
         audit('admin_relay_rejected', { ip });
-        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+        return sendJSON(res, 401, { error: 'Wrong relay secret.' });
       }
 
       if (p === '/api/admin/relay/overview' && req.method === 'GET') {
@@ -1141,26 +1141,26 @@ const server = http.createServer(async (req, res) => {
         const body = await readBody(req);
         const id = cleanText(body.id, 40);
         const existing = db.products.find((x) => x.id === id);
-        if (!existing) return sendJSON(res, 404, { error: 'Product nahi mila.' });
+        if (!existing) return sendJSON(res, 404, { error: 'Product not found.' });
         const fields = ['price', 'stock', 'mrp', 'name', 'plan', 'category']
           .filter((f) => body[f] !== undefined && body[f] !== null);
-        if (!fields.length) return sendJSON(res, 400, { error: 'Badalne ke liye kuch diya hi nahi.' });
+        if (!fields.length) return sendJSON(res, 400, { error: 'Nothing was given to change.' });
         for (const f of ['price', 'stock', 'mrp']) {
           if (fields.includes(f) && !Number.isInteger(body[f])) {
-            return sendJSON(res, 400, { error: `${f} poora number hona chahiye.` });
+            return sendJSON(res, 400, { error: `${f} must be a whole number.` });
           }
         }
         if (fields.includes('price') && !(body.price >= 1 && body.price <= 100000)) {
-          return sendJSON(res, 400, { error: 'Price ₹1 se ₹100000 ke beech hona chahiye.' });
+          return sendJSON(res, 400, { error: 'Price must be between ₹1 and ₹100000.' });
         }
         if (fields.includes('stock') && !(body.stock >= 0 && body.stock <= 100000)) {
-          return sendJSON(res, 400, { error: 'Stock 0 ya usse zyada hona chahiye.' });
+          return sendJSON(res, 400, { error: 'Stock must be 0 or more.' });
         }
         if (fields.includes('mrp') && !(body.mrp >= 0 && body.mrp <= 1000000)) {
-          return sendJSON(res, 400, { error: 'MRP sahi dalo.' });
+          return sendJSON(res, 400, { error: 'Please enter a correct MRP.' });
         }
         if (fields.includes('category') && !CATEGORIES.includes(body.category)) {
-          return sendJSON(res, 400, { error: `Category inme se ek honi chahiye: ${CATEGORIES.join(', ')}.` });
+          return sendJSON(res, 400, { error: `Category must be one of these: ${CATEGORIES.join(', ')}.` });
         }
         const previous = relayProductSummary(existing);
         const result = saveProduct({
@@ -1183,22 +1183,22 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/admin/relay/product-create' && req.method === 'POST') {
         const body = await readBody(req);
         const name = cleanText(body.name, 80);
-        if (!name) return sendJSON(res, 400, { error: 'Product ka naam zaroori hai.' });
+        if (!name) return sendJSON(res, 400, { error: 'Product name is required.' });
         if (!Number.isInteger(body.price) || !(body.price >= 1 && body.price <= 100000)) {
-          return sendJSON(res, 400, { error: 'Price ₹1 se ₹100000 ke beech ka poora number hona chahiye.' });
+          return sendJSON(res, 400, { error: 'Price must be a whole number between ₹1 and ₹100000.' });
         }
         const mrp = body.mrp === undefined || body.mrp === null ? 0 : body.mrp;
         const stock = body.stock === undefined || body.stock === null ? 0 : body.stock;
         if (!Number.isInteger(mrp) || mrp < 0 || mrp > 1000000) {
-          return sendJSON(res, 400, { error: 'MRP sahi dalo.' });
+          return sendJSON(res, 400, { error: 'Please enter a correct MRP.' });
         }
         if (!Number.isInteger(stock) || stock < 0 || stock > 100000) {
-          return sendJSON(res, 400, { error: 'Stock 0 ya usse zyada ka poora number hona chahiye.' });
+          return sendJSON(res, 400, { error: 'Stock must be a whole number, 0 or more.' });
         }
         const category = body.category === undefined || body.category === null || body.category === ''
           ? 'Other' : body.category;
         if (!CATEGORIES.includes(category)) {
-          return sendJSON(res, 400, { error: `Category inme se ek honi chahiye: ${CATEGORIES.join(', ')}.` });
+          return sendJSON(res, 400, { error: `Category must be one of these: ${CATEGORIES.join(', ')}.` });
         }
         let baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'product';
         let id = baseId;
@@ -1217,7 +1217,7 @@ const server = http.createServer(async (req, res) => {
         const body = await readBody(req);
         const id = cleanText(body.id, 40);
         const removed = deleteProduct(id);
-        if (!removed) return sendJSON(res, 404, { error: 'Product nahi mila.' });
+        if (!removed) return sendJSON(res, 404, { error: 'Product not found.' });
         audit('admin_relay_product_deleted', { id });
         return sendJSON(res, 200, { ok: true, product: relayProductSummary(removed) });
       }
@@ -1226,10 +1226,10 @@ const server = http.createServer(async (req, res) => {
       // jo admin panel use karta hai (changeOrderStatus reuse).
       if (p === '/api/admin/relay/order-status' && req.method === 'POST') {
         const body = await readBody(req);
-        if (!ORDER_STATUSES.includes(body.status)) return sendJSON(res, 400, { error: 'Galat status.' });
+        if (!ORDER_STATUSES.includes(body.status)) return sendJSON(res, 400, { error: 'Wrong status.' });
         const orderId = cleanText(body.orderId, 40).toUpperCase();
         const order = db.orders.find((x) => x.id.toUpperCase() === orderId);
-        if (!order) return sendJSON(res, 404, { error: 'Order nahi mila.' });
+        if (!order) return sendJSON(res, 404, { error: 'Order not found.' });
         const result = changeOrderStatus(order, body.status);
         if (result.error) return sendJSON(res, 400, { error: result.error });
         audit('admin_relay_order_status', { orderId: order.id, status: order.status });
@@ -1246,14 +1246,14 @@ const server = http.createServer(async (req, res) => {
       // admin khud lock ho jata tha
       if (!rateLimitCheck(`login:${ip}`, 5, 15 * 60 * 1000)) {
         audit('admin_login_rate_limited', { ip });
-        return sendJSON(res, 429, { error: 'Bahut baar galat password. 15 minute baad try karo.' });
+        return sendJSON(res, 429, { error: 'Too many wrong password tries. Please try again after 15 minutes.' });
       }
       const body = await readBody(req);
       if (!verifyAdminPassword(body.password)) {
         rateLimitHit(`login:${ip}`);
         audit('admin_login_failed', { ip });
         await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
-        return sendJSON(res, 401, { error: 'Galat password hai.' });
+        return sendJSON(res, 401, { error: 'Wrong password.' });
       }
       if (OTP_REQUIRED) {
         // Password sahi hai, lekin session abhi nahi — pehle Telegram OTP verify hoga
@@ -1264,7 +1264,7 @@ const server = http.createServer(async (req, res) => {
             // Fail-closed: OTP nahi gaya to login band, session bilkul nahi milega
             deleteOtpChallenge(sha256(challengeId).toString('hex'));
             audit('admin_otp_send_failed', { ip });
-            return sendJSON(res, 503, { error: 'OTP Telegram par nahi bhej paya, isliye login band hai. Thodi der baad dobara try karo.' });
+            return sendJSON(res, 503, { error: 'Could not send the OTP on Telegram, so login is closed. Please try again after some time.' });
           }
           audit('admin_otp_sent', { ip });
         } else {
@@ -1281,7 +1281,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/admin/login/otp' && req.method === 'POST') {
       if (!rateLimitCheck(`otp:${ip}`, 10, 15 * 60 * 1000)) {
         audit('admin_otp_rate_limited', { ip });
-        return sendJSON(res, 429, { error: 'Bahut baar OTP try kiya. 15 minute baad dobara login karo.' });
+        return sendJSON(res, 429, { error: 'Too many OTP tries. Please log in again after 15 minutes.' });
       }
       const body = await readBody(req);
       const challengeId = typeof body.challengeId === 'string' ? body.challengeId : '';
@@ -1291,7 +1291,7 @@ const server = http.createServer(async (req, res) => {
       if (!challenge || challenge.expires < Date.now()) {
         if (key) deleteOtpChallenge(key);
         audit('admin_otp_expired_or_missing', { ip });
-        return sendJSON(res, 401, { error: 'OTP expire ho gaya hai ya galat hai. Dobara password daal kar login karo.', challengeExpired: true });
+        return sendJSON(res, 401, { error: 'The OTP has expired or is wrong. Please enter your password and log in again.', challengeExpired: true });
       }
       const valid = /^\d{6}$/.test(otp) &&
         crypto.timingSafeEqual(Buffer.from(otpHash(challengeId, otp), 'hex'), Buffer.from(challenge.otpHash, 'hex'));
@@ -1302,9 +1302,9 @@ const server = http.createServer(async (req, res) => {
         await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
         if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
           deleteOtpChallenge(key);
-          return sendJSON(res, 401, { error: 'Bahut baar galat OTP dala, ye OTP band ho gaya. Dobara password daal kar login karo.', challengeExpired: true });
+          return sendJSON(res, 401, { error: 'Too many wrong OTP tries. This OTP is now closed. Please enter your password and log in again.', challengeExpired: true });
         }
-        return sendJSON(res, 401, { error: `Galat OTP hai. ${OTP_MAX_ATTEMPTS - challenge.attempts} try aur bachi hain.` });
+        return sendJSON(res, 401, { error: `Wrong OTP. Tries left: ${OTP_MAX_ATTEMPTS - challenge.attempts}.` });
       }
       deleteOtpChallenge(key); // OTP ek hi baar chalega
       const { token, csrf } = createSession();
@@ -1314,13 +1314,13 @@ const server = http.createServer(async (req, res) => {
 
     if (p.startsWith('/api/admin/')) {
       const session = getSession(req);
-      if (!session) return sendJSON(res, 401, { error: 'Pehle login karo.' });
+      if (!session) return sendJSON(res, 401, { error: 'Please log in first.' });
       // Har badlav wali request par CSRF token zaroori
       if (req.method !== 'GET') {
         const csrf = req.headers['x-csrf-token'] || '';
         if (!safeEqual(csrf, session.csrf)) {
           audit('admin_csrf_rejected', { ip, path: p });
-          return sendJSON(res, 403, { error: 'Security token galat hai. Page refresh karke dobara login karo.' });
+          return sendJSON(res, 403, { error: 'Wrong security token. Please refresh the page and log in again.' });
         }
       }
 
@@ -1344,7 +1344,7 @@ const server = http.createServer(async (req, res) => {
       const delMatch = p.match(/^\/api\/admin\/products\/([A-Za-z0-9-]+)$/);
       if (delMatch && req.method === 'DELETE') {
         if (!deleteProduct(delMatch[1])) {
-          return sendJSON(res, 404, { error: 'Product nahi mila. Page refresh karo.' });
+          return sendJSON(res, 404, { error: 'Product not found. Please refresh the page.' });
         }
         audit('admin_product_deleted', { id: delMatch[1] });
         return sendJSON(res, 200, { ok: true });
@@ -1352,9 +1352,9 @@ const server = http.createServer(async (req, res) => {
       const statusMatch = p.match(/^\/api\/admin\/orders\/([A-Za-z0-9-]+)\/status$/);
       if (statusMatch && req.method === 'POST') {
         const body = await readBody(req);
-        if (!ORDER_STATUSES.includes(body.status)) return sendJSON(res, 400, { error: 'Galat status.' });
+        if (!ORDER_STATUSES.includes(body.status)) return sendJSON(res, 400, { error: 'Wrong status.' });
         const order = db.orders.find((x) => x.id === statusMatch[1]);
-        if (!order) return sendJSON(res, 404, { error: 'Order nahi mila.' });
+        if (!order) return sendJSON(res, 404, { error: 'Order not found.' });
         const result = changeOrderStatus(order, body.status);
         if (result.error) return sendJSON(res, 400, { error: result.error });
         audit('admin_order_status', { orderId: order.id, status: order.status });
@@ -1374,7 +1374,7 @@ const server = http.createServer(async (req, res) => {
         !mime[path.extname(filePath)] ||
         !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
-      return res.end('<h1>404 - Page nahi mila</h1><a href="/">Home par jao</a>');
+      return res.end('<h1>404 - Page not found</h1><a href="/">Go to Home</a>');
     }
     res.writeHead(200, {
       'Content-Type': mime[path.extname(filePath)],
@@ -1384,7 +1384,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(filePath).pipe(res);
   } catch (err) {
-    if (!res.headersSent) sendJSON(res, err.status || 500, { error: err.status ? err.message : 'Server error. Dobara try karo.' });
+    if (!res.headersSent) sendJSON(res, err.status || 500, { error: err.status ? err.message : 'Server error. Please try again.' });
     else res.end();
     if (!err.status) audit('server_error', { error: String(err && err.message) });
   }

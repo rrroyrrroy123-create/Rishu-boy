@@ -69,12 +69,12 @@ async function loadStore() {
     const data = await productsRes.json();
     products = Array.isArray(data.products) ? data.products : [];
   } catch {
-    grid.innerHTML = '<p class="empty">Products load nahi hue. Page refresh karo.</p>';
+    grid.innerHTML = '<p class="empty">Could not load products. Please refresh the page.</p>';
     return;
   }
   const paymentSelect = document.getElementById('custPayment');
   if (storeConfig.telegramPaymentEnabled) {
-    paymentSelect.innerHTML = '<option>Telegram Payment</option><option>UPI</option><option>Telegram par confirm karunga</option>';
+    paymentSelect.innerHTML = '<option>Telegram Payment</option><option>UPI</option><option>Confirm on Telegram</option>';
   }
   pruneCart();
   renderBanner();
@@ -101,12 +101,12 @@ function bestDiscount(list) {
 }
 function bannerSlide({ cls, tag, title, sub, logos, category, search }) {
   const logoHtml = logos.map((p) => iconHtml(p)).join('');
-  return `<div class="offer-slide ${cls}" data-banner-category="${esc(category || 'All')}" data-banner-search="${esc(search || '')}" role="button" tabindex="0" aria-label="${esc(title)} — products dekho">
+  return `<div class="offer-slide ${cls}" data-banner-category="${esc(category || 'All')}" data-banner-search="${esc(search || '')}" role="button" tabindex="0" aria-label="${esc(title)} — see products">
     <div class="offer-text">
       <span class="offer-tag">${esc(tag)}</span>
       <h2>${esc(title)}</h2>
       <p>${esc(sub)}</p>
-      <span class="offer-cta">Abhi Dekho →</span>
+      <span class="offer-cta">See Now →</span>
     </div>
     <div class="offer-logos">${logoHtml}</div>
   </div>`;
@@ -125,8 +125,8 @@ function renderBanner() {
     const off = bestDiscount(ott);
     slides.push(bannerSlide({
       cls: 'slide-ott', tag: '🔥 OTT SALE',
-      title: off ? `Netflix, Prime, Hotstar — ${off}% tak OFF` : 'Netflix, Prime, Hotstar Saste Mein',
-      sub: 'Premium OTT plans sabse kam price mein, delivery Telegram par.',
+      title: off ? `Netflix, Prime, Hotstar — up to ${off}% OFF` : 'Netflix, Prime, Hotstar at Low Prices',
+      sub: 'Premium OTT plans at low prices. Delivery on Telegram.',
       logos: ott.slice(0, 3), category: 'OTT'
     }));
   }
@@ -134,9 +134,9 @@ function renderBanner() {
   if (music.length) {
     const off = bestDiscount(music);
     slides.push(bannerSlide({
-      cls: 'slide-music', tag: '🎵 MUSIC DHAMAKA',
-      title: off ? `Spotify + YouTube Premium — ${off}% tak OFF` : 'Spotify + YouTube Premium Offer',
-      sub: 'Ad-free music aur video, bina ads ke full maza.',
+      cls: 'slide-music', tag: '🎵 MUSIC OFFER',
+      title: off ? `Spotify + YouTube Premium — up to ${off}% OFF` : 'Spotify + YouTube Premium Offer',
+      sub: 'Enjoy music and videos with no ads.',
       logos: music.slice(0, 2), category: 'Music'
     }));
   }
@@ -144,10 +144,10 @@ function renderBanner() {
   if (canva) {
     slides.push(bannerSlide({
       cls: 'slide-software', tag: '🎨 LIMITED TIME DEAL',
-      title: `Canva Pro ${canva.plan} — sirf ${money(canva.price)}`,
+      title: `Canva Pro ${canva.plan} — only ${money(canva.price)}`,
       sub: canva.mrp > canva.price
-        ? `MRP ${money(canva.mrp)} wala plan, aaj ke best offers mein.`
-        : 'Premium templates aur background remover ke saath.',
+        ? `MRP ${money(canva.mrp)} plan — one of the best offers today.`
+        : 'With premium templates and background remover.',
       logos: [canva], category: 'Software', search: 'Canva'
     }));
   }
@@ -155,17 +155,17 @@ function renderBanner() {
   if (software.length) {
     const off = bestDiscount(software);
     slides.push(bannerSlide({
-      cls: 'slide-all', tag: '⭐ AAJ KE BEST OFFERS',
-      title: off ? `Software Plans par ${off}% tak OFF` : 'Aaj Ke Best Offers',
-      sub: 'ChatGPT Plus, Office 365 aur bhi premium software saste mein.',
+      cls: 'slide-all', tag: '⭐ BEST OFFERS TODAY',
+      title: off ? `Up to ${off}% OFF on Software Plans` : 'Best Offers Today',
+      sub: 'ChatGPT Plus, Office 365 and more premium software at low prices.',
       logos: software.slice(0, 3), category: 'Software'
     }));
   }
   if (!slides.length) {
     slides.push(bannerSlide({
-      cls: 'slide-all', tag: '⭐ AAJ KE BEST OFFERS',
-      title: 'Premium Plans, Sabse Kam Price',
-      sub: 'Order karo, Telegram par confirm karo, plan turant pao.',
+      cls: 'slide-all', tag: '⭐ BEST OFFERS TODAY',
+      title: 'Premium Plans at Low Prices',
+      sub: 'Place your order, confirm on Telegram, and get your plan fast.',
       logos: [], category: 'All'
     }));
   }
@@ -256,7 +256,7 @@ function renderHero() {
   const box = document.getElementById('heroCards');
   const featured = products.filter((p) => Number.isFinite(p.stock) && p.stock > 0).slice(0, 4);
   box.innerHTML = (featured.length ? featured : products.slice(0, 4)).map((p) => `
-    <div class="mini-card" data-hero-search="${esc(p.name)}" role="button" tabindex="0" aria-label="${esc(p.name)} dekho">
+    <div class="mini-card" data-hero-search="${esc(p.name)}" role="button" tabindex="0" aria-label="See ${esc(p.name)}">
       ${iconHtml(p)}
       <b>${esc(p.name)}</b><span>${money(p.price)}</span>
     </div>`).join('');
@@ -296,7 +296,7 @@ function renderProducts() {
     const haystack = `${p.name || ''} ${p.plan || ''} ${p.category || ''} ${p.desc || ''}`.toLowerCase();
     return q.split(/\s+/).every((word) => haystack.includes(word));
   });
-  if (!list.length) { grid.innerHTML = '<p class="empty">Koi product nahi mila.</p>'; return; }
+  if (!list.length) { grid.innerHTML = '<p class="empty">No products found.</p>'; return; }
   grid.innerHTML = list.map((p) => {
     const off = p.mrp > p.price ? Math.round((1 - p.price / p.mrp) * 100) : 0;
     const stock = Number.isFinite(p.stock) ? p.stock : 0;
@@ -310,8 +310,8 @@ function renderProducts() {
       <div class="price-row"><span class="price">${money(p.price)}</span>
       ${p.mrp ? `<span class="mrp">${money(p.mrp)}</span>` : ''}
       ${off ? `<span class="off">${off}% OFF</span>` : ''}</div>
-      <p class="stock-line ${out ? 'stock-out' : (stock <= 3 ? 'stock-low' : 'stock-in')}">${out ? '❌ Out of stock — jald wapas aayega' : (stock <= 3 ? `⚠️ Sirf ${stock} bache hain, jaldi karo` : '✅ Stock mein hai')}</p>
-      <button type="button" class="add-btn" data-add="${esc(p.id)}" ${out ? 'disabled' : ''}>${out ? 'Out of Stock' : '🛒 Cart Mein Dalo'}</button>
+      <p class="stock-line ${out ? 'stock-out' : (stock <= 3 ? 'stock-low' : 'stock-in')}">${out ? '❌ Out of stock — will be back soon' : (stock <= 3 ? `⚠️ Only ${stock} left, hurry` : '✅ In stock')}</p>
+      <button type="button" class="add-btn" data-add="${esc(p.id)}" ${out ? 'disabled' : ''}>${out ? 'Out of Stock' : '🛒 Add to Cart'}</button>
     </article>`;
   }).join('');
   applyColors(grid);
@@ -325,9 +325,9 @@ grid.addEventListener('click', (e) => {
 function addToCart(id) {
   const product = products.find((x) => x.id === id);
   const stock = product && Number.isFinite(product.stock) ? product.stock : 0;
-  if (stock <= 0) { alert('Ye product out of stock hai.'); return; }
+  if (stock <= 0) { alert('This product is out of stock.'); return; }
   if ((cart[id] || 0) >= Math.min(5, stock)) {
-    alert(stock <= 5 ? `Sirf ${stock} hi bache hain.` : 'Ek product zyada se zyada 5 hi order ho sakta hai.');
+    alert(stock <= 5 ? `Only ${stock} left in stock.` : 'You can order up to 5 of one product.');
     openDrawer();
     return;
   }
@@ -340,7 +340,7 @@ function changeQty(id, delta) {
   const stock = product && Number.isFinite(product.stock) ? product.stock : 0;
   const next = (cart[id] || 0) + delta;
   if (delta > 0 && next > Math.min(5, stock)) {
-    alert(stock <= 5 ? `Sirf ${stock} hi bache hain.` : 'Ek product zyada se zyada 5 hi order ho sakta hai.');
+    alert(stock <= 5 ? `Only ${stock} left in stock.` : 'You can order up to 5 of one product.');
     return;
   }
   if (next <= 0) delete cart[id];
@@ -353,7 +353,7 @@ function renderCart() {
   document.getElementById('cartCount').textContent = entries.reduce((s, [, q]) => s + q, 0);
   const box = document.getElementById('cartItems');
   if (!entries.length) {
-    box.innerHTML = '<p class="empty">Cart khali hai. Koi product add karo 🙂</p>';
+    box.innerHTML = '<p class="empty">Your cart is empty. Add a product 🙂</p>';
     document.getElementById('cartTotal').textContent = '₹0';
     return;
   }
@@ -364,8 +364,8 @@ function renderCart() {
     return `<div class="cart-item">
       <div><b>${esc(p.name)}</b><br><small>${esc(p.plan)} · ${money(p.price)}</small></div>
       <div class="qty">
-        <button type="button" data-qty="${esc(id)}" data-delta="-1" aria-label="Quantity kam karo">−</button><b>${qty}</b>
-        <button type="button" data-qty="${esc(id)}" data-delta="1" aria-label="Quantity badhao">+</button>
+        <button type="button" data-qty="${esc(id)}" data-delta="-1" aria-label="Decrease quantity">−</button><b>${qty}</b>
+        <button type="button" data-qty="${esc(id)}" data-delta="1" aria-label="Increase quantity">+</button>
       </div>
     </div>`;
   }).join('');
@@ -405,7 +405,7 @@ function setContactMode(mode) {
     contactInput.autocomplete = 'tel-national';
     contactInput.placeholder = '10-digit mobile number *';
     contactInput.maxLength = 15;
-    contactHint.textContent = 'Sirf apna 10-digit number dalo, +91 apne aap lag jayega.';
+    contactHint.textContent = 'Just enter your 10-digit number. We will add +91.';
   } else {
     contactPrefix.textContent = '@';
     contactInput.type = 'text';
@@ -413,7 +413,7 @@ function setContactMode(mode) {
     contactInput.autocomplete = 'off';
     contactInput.placeholder = 'Telegram username *';
     contactInput.maxLength = 33;
-    contactHint.textContent = 'Apna Telegram username dalo, @ apne aap lag jayega.';
+    contactHint.textContent = 'Enter your Telegram username. We will add @.';
   }
   contactInput.value = '';
 }
@@ -470,18 +470,18 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
   e.preventDefault();
   const items = Object.entries(cart).map(([id, qty]) => ({ id, qty }));
   const result = document.getElementById('orderResult');
-  if (!items.length) { alert('Pehle cart mein product dalo.'); return; }
+  if (!items.length) { alert('Please add a product to your cart first.'); return; }
   const name = document.getElementById('custName').value.trim();
   if (name.length < 2) {
-    result.innerHTML = '<p class="empty">❌ Apna sahi naam dalo.</p>';
+    result.innerHTML = '<p class="empty">❌ Please enter your correct name.</p>';
     document.getElementById('custName').focus();
     return;
   }
   const contact = validatedContact();
   if (!contact) {
     contactError.textContent = contactMode === 'telegram'
-      ? 'Sahi Telegram username dalo (letter se shuru, 5-32 character).'
-      : 'Sahi 10-digit mobile number dalo — 6-9 se shuru hone wala asli number, jaise 98765 43210.';
+      ? 'Please enter a correct Telegram username (starts with a letter, 5-32 characters).'
+      : 'Please enter a correct 10-digit mobile number — a real number starting with 6-9, like 98765 43210.';
     contactError.classList.remove('hidden');
     contactInput.focus();
     return;
@@ -489,8 +489,8 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
   const submitBtn = document.getElementById('orderSubmitBtn');
   if (submitBtn.disabled) return; // double-click par do order na ban jayein
   submitBtn.disabled = true;
-  submitBtn.textContent = 'Order bhej rahe hain...';
-  result.innerHTML = '<p class="loading">Order bhej rahe hain...</p>';
+  submitBtn.textContent = 'Placing your order...';
+  result.innerHTML = '<p class="loading">Placing your order...</p>';
   try {
     const res = await fetch('/api/orders', {
       method: 'POST',
@@ -505,26 +505,26 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
       })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Order fail ho gaya. Dobara try karo.');
+    if (!res.ok) throw new Error(data.error || 'Order failed. Please try again.');
     const o = data.order;
     const lines = o.items.map((i) => `• ${i.name} (${i.plan}) x${i.qty} — ${money(i.price * i.qty)}`).join('\n');
-    const text = `Namaste OTT MARKET! Mera order:\nOrder ID: ${o.id}\n${lines}\nTotal: ${money(o.total)}\nNaam: ${o.name}\nContact: ${o.contact}\nPayment: ${o.payment || ''}`;
+    const text = `Hello OTT MARKET! My order:\nOrder ID: ${o.id}\n${lines}\nTotal: ${money(o.total)}\nName: ${o.name}\nContact: ${o.contact}\nPayment: ${o.payment || ''}`;
     const payButton = storeConfig.telegramPaymentEnabled
-      ? `<a class="btn primary full pay-link" href="https://t.me/${encodeURIComponent(storeConfig.telegramBotUsername)}?start=pay_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Telegram Par Payment Karo</a>
-         <p class="pay-note">Button dabate hi Telegram bot invoice bhejega. Wahi se UPI/card se payment ho jayega, paisa seedha seller ke account mein jayega.</p>`
-      : `<a class="btn ghost full pay-link" href="https://t.me/rishudark" target="_blank" rel="noopener">Telegram Channel Kholo</a>`;
+      ? `<a class="btn primary full pay-link" href="https://t.me/${encodeURIComponent(storeConfig.telegramBotUsername)}?start=pay_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Pay on Telegram</a>
+         <p class="pay-note">Tap the button and the Telegram bot will send you an invoice. Pay there with UPI or card. The money goes directly to the seller.</p>`
+      : `<a class="btn ghost full pay-link" href="https://t.me/rishudark" target="_blank" rel="noopener">Open Telegram Channel</a>`;
     // Order bot se judne ka button: customer bot par /start order_<ID> bhejega,
     // phir saari baat-cheet bot ke through hogi — kisi ka personal
     // username dusre ko nahi dikhega.
-    const confirmButton = `<a class="btn ${storeConfig.telegramPaymentEnabled ? 'ghost' : 'primary'} full pay-link" href="https://t.me/${encodeURIComponent(orderBotUsername())}?start=order_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Telegram par Order Confirm Karo</a>
-      <p class="pay-note">Is button se hamare order bot se jud jao — order confirm, delivery aur baat-cheet yahin hogi. Apna personal username share karne ki zaroorat nahi hai.</p>`;
+    const confirmButton = `<a class="btn ${storeConfig.telegramPaymentEnabled ? 'ghost' : 'primary'} full pay-link" href="https://t.me/${encodeURIComponent(orderBotUsername())}?start=order_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Confirm Order on Telegram</a>
+      <p class="pay-note">Tap this button to connect with our order bot. Order confirmation, delivery and chat will happen there. You do not need to share your personal username.</p>`;
     result.innerHTML = `<div class="success">
-      <p>✅ <b>Order mil gaya!</b></p>
+      <p>✅ <b>Order received!</b></p>
       <p>Order ID: <b>${esc(o.id)}</b> · Total: <b>${money(o.total)}</b></p>
       <p>Contact: <b>${esc(o.contact)}</b></p>
       ${payButton}
       ${confirmButton}
-      <button type="button" class="btn ghost full" id="copyOrder">📋 Order Copy Karo</button>
+      <button type="button" class="btn ghost full" id="copyOrder">📋 Copy Order</button>
     </div>`;
     document.getElementById('copyOrder').addEventListener('click', async (event) => {
       try {
@@ -538,9 +538,9 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
           document.execCommand('copy');
           area.remove();
         }
-        event.target.textContent = '✅ Copy Ho Gaya';
+        event.target.textContent = '✅ Copied';
       } catch {
-        event.target.textContent = 'Copy nahi hua — Order ID note kar lo';
+        event.target.textContent = 'Could not copy — please note your Order ID';
       }
     });
     cart = {};
@@ -563,7 +563,7 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     result.innerHTML = `<p class="empty">❌ ${esc(err.message)}</p>`;
   } finally {
     submitBtn.disabled = false;
-    submitBtn.textContent = 'Order Place Karo';
+    submitBtn.textContent = 'Place Order';
   }
 });
 
