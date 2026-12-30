@@ -1372,7 +1372,7 @@ def main():
         return 1
     secret = relay_secret()
     try:
-        poll_seconds = max(2, int(os.environ.get("POLL_SECONDS") or 10))
+        poll_seconds = max(1, int(os.environ.get("POLL_SECONDS") or 10))
     except ValueError:
         poll_seconds = 10
     start_health_server()
