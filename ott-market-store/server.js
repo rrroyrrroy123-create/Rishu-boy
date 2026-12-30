@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 
 const PORT = process.env.PORT || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
@@ -737,6 +738,108 @@ function isPaidOrder(o) {
     (o.paymentStatus === 'paid' || ['Paid', 'Confirmed', 'Delivered'].includes(o.status));
 }
 
+// ---------- Traffic ginati (sirf memory mein, /server command ke liye) ----------
+// Halki ginati hai: har request par sirf kuch counter badhte hain, disk par
+// kuch nahi likha jata, website slow nahi hogi. Server restart par ginati
+// zero se shuru hogi (uptime ke saath samajh aa jayega).
+// Privacy: visitor ki asli IP kabhi store/log nahi hoti — sirf uska HMAC hash
+// (din ke saath) ek Set mein rehta hai, din badalte hi Set saaf ho jata hai.
+// Poller har ~10 second mein relay/healthz check karta hai; wo "system check"
+// alag gina jata hai, asli visitor traffic mein kabhi nahi milta.
+const SERVER_STARTED_AT = Date.now();
+const TRAFFIC_VISITOR_MAX = 50000; // Set bounded: isse zyada naye visitor nahi judenge
+const traffic = {
+  totalRequests: 0,      // server start se asli (non-system) requests
+  totalPageViews: 0,     // server start se page khulne ki ginati
+  totalSystemChecks: 0,  // server start se relay/healthz/webhook checks
+  day: '',               // IST din (YYYY-MM-DD) jiske liye neeche wale counter hain
+  todayRequests: 0,
+  todayPageViews: 0,
+  todaySystemChecks: 0,
+  visitors: new Set(),   // aaj ke alag visitors ke hash (asli IP nahi)
+  minutes: new Map()     // minuteEpoch -> { requests, pageViews, system } (pichhla 1 ghanta)
+};
+function isSystemRequest(p) {
+  return p === '/healthz' ||
+    p.startsWith('/api/admin/otp/') ||
+    p.startsWith('/api/admin/notify/') ||
+    p.startsWith('/api/admin/relay/') ||
+    p === '/api/telegram/webhook';
+}
+function recordTraffic(req, p, ip) {
+  const now = Date.now();
+  const day = istDayKey(now);
+  if (traffic.day !== day) {
+    // Naya IST din: aaj wale counter aur visitor hash saaf (purana data gaya)
+    traffic.day = day;
+    traffic.todayRequests = 0;
+    traffic.todayPageViews = 0;
+    traffic.todaySystemChecks = 0;
+    traffic.visitors.clear();
+  }
+  // Pichhle 1 ghante ke liye minute-wise bucket; 61 minute se purane saaf
+  const minute = Math.floor(now / 60000);
+  for (const key of traffic.minutes.keys()) {
+    if (minute - key >= 60) traffic.minutes.delete(key);
+  }
+  let bucket = traffic.minutes.get(minute);
+  if (!bucket) { bucket = { requests: 0, pageViews: 0, system: 0 }; traffic.minutes.set(minute, bucket); }
+
+  if (isSystemRequest(p)) {
+    traffic.totalSystemChecks += 1;
+    traffic.todaySystemChecks += 1;
+    bucket.system += 1;
+    return;
+  }
+  traffic.totalRequests += 1;
+  traffic.todayRequests += 1;
+  bucket.requests += 1;
+  // Page khulna alag gino: sirf HTML page (home/admin), css/js/logo/api nahi —
+  // warna ek visitor ke page khulne par 10+ "page" dikhenge
+  if ((req.method === 'GET' || req.method === 'HEAD') &&
+      (p === '/' || p.endsWith('.html'))) {
+    traffic.totalPageViews += 1;
+    traffic.todayPageViews += 1;
+    bucket.pageViews += 1;
+  }
+  if (traffic.visitors.size < TRAFFIC_VISITOR_MAX) {
+    // IP ka HMAC hash hi rakho, asli IP kabhi nahi (privacy)
+    const hash = crypto.createHmac('sha256', SIGNING_SECRET)
+      .update(`visitor:${day}:${ip}`).digest('hex').slice(0, 16);
+    traffic.visitors.add(hash);
+  }
+}
+function trafficSummary() {
+  const now = Date.now();
+  const day = istDayKey(now);
+  const fresh = traffic.day === day; // aadhi raat ke baad pehli request se pehle purana din na dikhe
+  const minute = Math.floor(now / 60000);
+  let lastHourRequests = 0;
+  let lastHourPageViews = 0;
+  let lastHourSystem = 0;
+  for (const [key, bucket] of traffic.minutes) {
+    if (minute - key < 60) {
+      lastHourRequests += bucket.requests;
+      lastHourPageViews += bucket.pageViews;
+      lastHourSystem += bucket.system;
+    }
+  }
+  return {
+    totalRequests: traffic.totalRequests,
+    totalPageViews: traffic.totalPageViews,
+    todayRequests: fresh ? traffic.todayRequests : 0,
+    todayPageViews: fresh ? traffic.todayPageViews : 0,
+    todayVisitors: fresh ? traffic.visitors.size : 0,
+    lastHourRequests,
+    lastHourPageViews,
+    systemChecks: {
+      total: traffic.totalSystemChecks,
+      today: fresh ? traffic.todaySystemChecks : 0,
+      lastHour: lastHourSystem
+    }
+  };
+}
+
 // ---------- Server ----------
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
@@ -745,6 +848,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const p = url.pathname;
     const ip = clientIP(req);
+    recordTraffic(req, p, ip); // /server ke liye halki ginati (system check alag)
 
     // Health check rate limit se bahar rakho — Render baar-baar ping karta hai,
     // 429 milne par woh service ko band samajh kar restart kar sakta hai
@@ -984,7 +1088,39 @@ const server = http.createServer(async (req, res) => {
           cancelledCount: db.orders.filter((o) => o.status === 'Cancelled').length,
           deliveredCount: db.orders.filter((o) => o.status === 'Delivered').length,
           lowStock,
-          outOfStock: lowStock.filter((prod) => prod.stock <= 0)
+          outOfStock: lowStock.filter((prod) => prod.stock <= 0),
+          // /aaj mein ek line traffic ki bhi dikhe, isliye halki summary saath bhejo
+          traffic: trafficSummary()
+        });
+      }
+
+      // Server load + traffic: /server command ke liye. Relay secret + rate
+      // limit upar wale hisse se hi lagta hai. Ye request khud system check
+      // mein gini gayi hai, visitor traffic mein nahi.
+      if (p === '/api/admin/relay/server' && req.method === 'GET') {
+        const mem = process.memoryUsage();
+        const mb = (bytes) => Math.round((bytes / 1048576) * 10) / 10;
+        const load = os.loadavg();
+        const round2 = (n) => Math.round(n * 100) / 100;
+        const today = istDayKey(Date.now());
+        return sendJSON(res, 200, {
+          ok: true,
+          uptimeSeconds: Math.floor(process.uptime()),
+          startedAt: new Date(SERVER_STARTED_AT).toISOString(),
+          nodeVersion: process.version,
+          memory: {
+            rssMB: mb(mem.rss),
+            heapUsedMB: mb(mem.heapUsed),
+            heapTotalMB: mb(mem.heapTotal)
+          },
+          cpu: {
+            loadAvg1m: round2(load[0]),
+            loadAvg5m: round2(load[1]),
+            loadAvg15m: round2(load[2]),
+            cores: os.cpus().length
+          },
+          traffic: trafficSummary(),
+          todayOrders: db.orders.filter((o) => istDayKey(o.createdAt) === today).length
         });
       }
 
