@@ -47,10 +47,15 @@ def news_loop():
     while True:
         time.sleep(300)
         try:
-            for title, link in fetch_news()[:5]:
-                seen.add(link)
-                api("sendMessage", {"chat_id": OWNER_ID, "text":
-                    f"📰 Nayi News/Offer!\n\n{title}\n\n{link}"})
+            fresh, keys = [], set()
+            for title, link in fetch_news():
+                key = " ".join(sorted(set(title.lower().split("-")[0].split()))[:6])
+                if key in keys: continue
+                keys.add(key); seen.add(link); fresh.append((title, link))
+                if len(fresh) >= 5: break
+            if fresh:
+                text = "📰 Nayi News/Offer (sab channels se, duplicate hatakar):\n\n" + "\n\n".join(f"• {t}\n{l}" for t,l in fresh)
+                api("sendMessage", {"chat_id": OWNER_ID, "text": text})
         except Exception as e:
             print("news loop error", e, flush=True)
 
