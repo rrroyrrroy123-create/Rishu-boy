@@ -36,6 +36,12 @@ OFFSET_FILE = os.environ.get("OFFSET_FILE", "/tmp/downloader_offset.txt")
 
 URL_RE = re.compile(r"https?://[^\s]+")
 IG_RE = re.compile(r"instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)", re.I)
+YT_RE = re.compile(r"(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/", re.I)
+# Railway jaise datacenter IP par YouTube web client ko "Sign in to
+# confirm you're not a bot" (cookies) bolta hai. Embed/TV/VR clients
+# aksar bina cookies chal jaate hain, isliye YouTube par ek-ek karke
+# ye clients try hote hain (2026-12-30 fix).
+YT_CLIENTS = [None, "tv_embedded", "android_vr", "tv", "mweb", "web_embedded"]
 MOBILE_UA = ("Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 "
              "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
 DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -174,7 +180,7 @@ def ytdlp_cmd():
     return [sys.executable, "-m", "yt_dlp"]
 
 
-def ytdlp_video(url, td, ua=None, fmt=None):
+def ytdlp_video(url, td, ua=None, fmt=None, client=None):
     """Ek yt-dlp video attempt. (files, stderr) return."""
     if fmt is None:
         fmt = VIDEO_FMT if HAS_FFMPEG else VIDEO_FMT_NO_FFMPEG
@@ -190,13 +196,15 @@ def ytdlp_video(url, td, ua=None, fmt=None):
         cmd += ["--merge-output-format", "mp4"]
     if ua:
         cmd += ["--user-agent", ua]
+    if client:
+        cmd += ["--extractor-args", f"youtube:player_client={client}"]
     cmd.append(url)
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=420)
     except subprocess.TimeoutExpired:
         log("yt-dlp attempt timeout")
         return [], "timeout"
-    log(f"yt-dlp rc={p.returncode} "
+    log(f"yt-dlp rc={p.returncode} client={client or 'default'} "
         f"ua={'mobile' if ua == MOBILE_UA else 'desktop' if ua else 'default'} "
         f"err={(p.stderr or '')[-300:]}")
     return media_files(td), (p.stderr or "")
@@ -285,14 +293,16 @@ def handle(msg):
     with tempfile.TemporaryDirectory() as td:
         base_fmt = VIDEO_FMT if HAS_FFMPEG else VIDEO_FMT_NO_FFMPEG
         if ig:
-            attempts = [(None, base_fmt),
+            attempts = [(None, base_fmt, None),
                         (MOBILE_UA, "b[ext=mp4]/bv*+ba/b" if HAS_FFMPEG
-                         else "b[ext=mp4]/best"),
-                        (DESKTOP_UA, "best[ext=mp4]/best")]
+                         else "b[ext=mp4]/best", None),
+                        (DESKTOP_UA, "best[ext=mp4]/best", None)]
+        elif YT_RE.search(url):
+            attempts = [(None, base_fmt, c) for c in YT_CLIENTS]
         else:
-            attempts = [(None, base_fmt)]
-        for ua, fmt in attempts:
-            files, err = ytdlp_video(url, td, ua=ua, fmt=fmt)
+            attempts = [(None, base_fmt, None)]
+        for ua, fmt, client in attempts:
+            files, err = ytdlp_video(url, td, ua=ua, fmt=fmt, client=client)
             if files and send_media(chat_id, files):
                 return
             if "no video in this post" in err.lower():
