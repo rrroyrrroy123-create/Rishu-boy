@@ -41,3 +41,7 @@ services:
         sync: false
       - key: ADMIN_OTP_RELAY_SECRET
         sync: false
+      # Order relay bot username (checkout ke baad customer isse judta hai).
+      # Na set karo to default Ottmarketorderbot chalega.
+      - key: ORDER_BOT_USERNAME
+        sync: false

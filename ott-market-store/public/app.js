@@ -9,7 +9,14 @@ for (const [id, qty] of Object.entries(cart)) {
   else cart[id] = Math.min(5, cleanQty);
 }
 let activeCategory = 'All';
-let storeConfig = { telegramPaymentEnabled: false, telegramBotUsername: '' };
+let storeConfig = { telegramPaymentEnabled: false, telegramBotUsername: '', orderBotUsername: 'Ottmarketorderbot' };
+// Order relay bot: server config (ORDER_BOT_USERNAME) se aata hai,
+// config load na ho to yahi default chalega.
+const DEFAULT_ORDER_BOT_USERNAME = 'Ottmarketorderbot';
+function orderBotUsername() {
+  const name = String(storeConfig.orderBotUsername || '').trim().replace(/^@/, '');
+  return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(name) ? name : DEFAULT_ORDER_BOT_USERNAME;
+}
 let contactMode = 'mobile'; // 'mobile' ya 'telegram'
 
 const grid = document.getElementById('grid');
@@ -506,11 +513,17 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
       ? `<a class="btn primary full pay-link" href="https://t.me/${encodeURIComponent(storeConfig.telegramBotUsername)}?start=pay_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Telegram Par Payment Karo</a>
          <p class="pay-note">Button dabate hi Telegram bot invoice bhejega. Wahi se UPI/card se payment ho jayega, paisa seedha seller ke account mein jayega.</p>`
       : `<a class="btn ghost full pay-link" href="https://t.me/rishudark" target="_blank" rel="noopener">Telegram Channel Kholo</a>`;
+    // Order bot se judne ka button: customer bot par /start order_<ID> bhejega,
+    // phir saari baat-cheet bot ke through hogi — kisi ka personal
+    // username dusre ko nahi dikhega.
+    const confirmButton = `<a class="btn ${storeConfig.telegramPaymentEnabled ? 'ghost' : 'primary'} full pay-link" href="https://t.me/${encodeURIComponent(orderBotUsername())}?start=order_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Telegram par Order Confirm Karo</a>
+      <p class="pay-note">Is button se hamare order bot se jud jao — order confirm, delivery aur baat-cheet yahin hogi. Apna personal username share karne ki zaroorat nahi hai.</p>`;
     result.innerHTML = `<div class="success">
       <p>✅ <b>Order mil gaya!</b></p>
       <p>Order ID: <b>${esc(o.id)}</b> · Total: <b>${money(o.total)}</b></p>
       <p>Contact: <b>${esc(o.contact)}</b></p>
       ${payButton}
+      ${confirmButton}
       <button type="button" class="btn ghost full" id="copyOrder">📋 Order Copy Karo</button>
     </div>`;
     document.getElementById('copyOrder').addEventListener('click', async (event) => {
