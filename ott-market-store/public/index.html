@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OTT MARKET — Premium OTT & Digital Store</title>
+<meta name="description" content="OTT MARKET par Netflix, Prime Video, Spotify, Canva Pro jaise premium plans sabse kam price mein. Order Telegram par confirm hota hai.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="logo" href="#">OTT <span>MARKET</span></a>
+  <nav>
+    <a href="#products">Products</a>
+    <a href="#why">Kyun Hum</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <button class="cart-btn" id="cartBtn">🛒 Cart <b id="cartCount">0</b></button>
+</header>
+
+<section class="hero">
+  <div class="hero-text">
+    <p class="tag">🔥 India ka apna digital store</p>
+    <h1>Premium OTT Plans<br><span>Sabse Kam Price Mein</span></h1>
+    <p class="sub">Netflix, Prime Video, Spotify, Canva Pro aur bhi bahut kuch. Order karo, Telegram par confirm karo, aur plan turant pao.</p>
+    <div class="hero-btns">
+      <a class="btn primary" href="#products">Abhi Shopping Karo</a>
+      <a class="btn ghost" href="https://t.me/rishudark" target="_blank" rel="noopener">Telegram Channel</a>
+    </div>
+    <div class="stats">
+      <div><b>Fast</b><small>Delivery</small></div>
+      <div><b>UPI</b><small>Payment</small></div>
+      <div><b>24/7</b><small>Support</small></div>
+    </div>
+  </div>
+  <div class="hero-cards" id="heroCards"></div>
+</section>
+
+<section class="section" id="products">
+  <h2>🛍️ Saare Products</h2>
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Product search karo... jaise Netflix">
+    <div class="filters" id="filters"></div>
+  </div>
+  <div class="grid" id="grid"><p class="loading">Products load ho rahe hain...</p></div>
+</section>
+
+<section class="section" id="why">
+  <h2>⭐ OTT MARKET Kyun?</h2>
+  <div class="features">
+    <div class="feature"><span>⚡</span><h3>Fast Delivery</h3><p>Payment confirm hote hi plan ki details Telegram par bhej di jati hain.</p></div>
+    <div class="feature"><span>💸</span><h3>Sabse Kam Price</h3><p>Market se kam daam mein premium plans, bina koi hidden charge.</p></div>
+    <div class="feature"><span>🔒</span><h3>Safe Payment</h3><p>UPI se payment karo, pehle order confirm phir payment ki detail milegi.</p></div>
+    <div class="feature"><span>🛟</span><h3>Full Support</h3><p>Koi dikkat aaye to Telegram par message karo, hum help karenge.</p></div>
+  </div>
+</section>
+
+<section class="section" id="faq">
+  <h2>❓ Aam Sawal</h2>
+  <details><summary>Order kaise karun?</summary><p>Product cart mein dalo, checkout par apna naam aur Telegram username / WhatsApp number likho. Order ID milegi, usi ID ke saath humse Telegram par confirm karo.</p></details>
+  <details><summary>Payment kaise hoga?</summary><p>UPI (Google Pay, PhonePe, Paytm) se. Payment ki detail order confirm hone par di jayegi, pehle kisi ko paisa mat bhejo.</p></details>
+  <details><summary>Delivery kitni der mein milegi?</summary><p>Aam taur par payment confirm hone ke kuch hi minute mein plan ki details bhej di jati hain.</p></details>
+  <details><summary>Plan kaam na kare to?</summary><p>Telegram par order ID ke saath message karo. Check karke replacement ya solution diya jayega.</p></details>
+</section>
+
+<footer>
+  <p><b>OTT MARKET</b> — Premium plans, sahi daam.</p>
+  <p><a href="https://t.me/rishudark" target="_blank" rel="noopener">Telegram: @rishudark</a> · <a href="admin.html">Admin Login</a></p>
+  <small>Saare brand naam unke respective owners ke hain. Ye store sirf plan ki jaankari aur order ke liye hai.</small>
+</footer>
+
+<div class="overlay" id="overlay"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-head"><h3>🛒 Tumhari Cart</h3><button id="closeDrawer">✕</button></div>
+  <div id="cartItems"></div>
+  <div class="cart-total">Total: <b id="cartTotal">₹0</b></div>
+  <form id="checkoutForm">
+    <input required id="custName" placeholder="Tumhara naam *">
+    <input required id="custContact" placeholder="Telegram username ya WhatsApp number *">
+    <select id="custPayment">
+      <option>UPI</option>
+      <option>Telegram par confirm karunga</option>
+    </select>
+    <input id="custNote" placeholder="Koi note ho to likho (optional)">
+    <input id="custWebsite" class="honeypot" tabindex="-1" autocomplete="off" aria-hidden="true">
+    <button class="btn primary full" type="submit">Order Place Karo</button>
+  </form>
+  <div id="orderResult"></div>
+</aside>
+
+<script src="logos.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

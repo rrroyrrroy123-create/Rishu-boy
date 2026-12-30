@@ -1,0 +1,531 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
+const ROOT = __dirname;
+const PUBLIC = path.join(ROOT, 'public');
+const DB_FILE = path.join(ROOT, 'data', 'db.json');
+
+// ---------- Secrets (sirf environment se, code mein kabhi nahi) ----------
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH || '';
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+const TELEGRAM_BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
+const TELEGRAM_PROVIDER_TOKEN = process.env.TELEGRAM_PAYMENT_PROVIDER_TOKEN || '';
+const TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || '';
+const ADMIN_TELEGRAM_CHAT_ID = process.env.ADMIN_TELEGRAM_CHAT_ID || '';
+const SIGNING_SECRET = process.env.SESSION_SECRET || TELEGRAM_WEBHOOK_SECRET || crypto.randomBytes(32).toString('hex');
+const PAYMENT_ENABLED = !!(TELEGRAM_BOT_TOKEN && TELEGRAM_BOT_USERNAME && TELEGRAM_PROVIDER_TOKEN && TELEGRAM_WEBHOOK_SECRET);
+
+function adminConfigured() {
+  if (ADMIN_PASSWORD_HASH) return true;
+  if (ADMIN_PASSWORD) return !IS_PROD || (ADMIN_PASSWORD.length >= 16 && ADMIN_PASSWORD !== 'admin123');
+  return !IS_PROD; // local preview mein default password, production mein kabhi nahi
+}
+if (IS_PROD && !adminConfigured()) {
+  console.error('SECURITY: Production mein ADMIN_PASSWORD (kam se kam 16 character) ya ADMIN_PASSWORD_HASH set karo. Admin panel band rahega.');
+}
+if (!IS_PROD && !ADMIN_PASSWORD && !ADMIN_PASSWORD_HASH) {
+  console.warn('Local mode: admin password "admin123" hai. Live karne se pehle strong password set karna.');
+}
+
+// ---------- Seed data ----------
+const seed = {
+  products: [
+    { id: 'netflix', logo: 'logos/netflix.png', stock: 5, name: 'Netflix Premium', plan: '1 Month', price: 149, mrp: 649, category: 'OTT', badge: 'HOT', color: '#e50914', letter: 'N', desc: '4K plan, TV + mobile par chalega. Delivery Telegram par.' },
+    { id: 'prime', logo: 'logos/prime.png', stock: 8, name: 'Prime Video', plan: '1 Month', price: 99, mrp: 299, category: 'OTT', badge: '', color: '#00a8e1', letter: 'P', desc: 'Movies, web series aur live cricket ek hi plan mein.' },
+    { id: 'hotstar', logo: 'logos/hotstar.png', stock: 12, name: 'JioHotstar Premium', plan: '1 Month', price: 79, mrp: 299, category: 'OTT', badge: 'NEW', color: '#1f80e0', letter: 'H', desc: 'IPL, movies aur premium shows ke liye best deal.' },
+    { id: 'spotify', logo: 'logos/spotify.png', stock: 3, name: 'Spotify Premium', plan: '1 Month', price: 89, mrp: 179, category: 'Music', badge: '', color: '#1db954', letter: 'S', desc: 'Ad-free music, offline download ke saath.' },
+    { id: 'youtube', logo: 'logos/youtube.png', stock: 10, name: 'YouTube Premium', plan: '1 Month', price: 99, mrp: 149, category: 'Music', badge: '', color: '#ff0033', letter: 'Y', desc: 'Bina ads video, background play aur YouTube Music.' },
+    { id: 'canva', logo: 'logos/canva.png', stock: 15, name: 'Canva Pro', plan: '1 Year', price: 199, mrp: 3999, category: 'Software', badge: 'BEST', color: '#7d2ae8', letter: 'C', desc: 'Premium templates, background remover aur brand kit.' },
+    { id: 'chatgpt', logo: 'logos/chatgpt.png', stock: 4, name: 'ChatGPT Plus', plan: '1 Month', price: 499, mrp: 1950, category: 'Software', badge: '', color: '#10a37f', letter: 'AI', desc: 'Latest AI model, fast reply aur image generation.' },
+    { id: 'office', logo: 'logos/office.png', stock: 6, name: 'Office 365', plan: '1 Year', price: 1299, mrp: 4899, category: 'Software', badge: '', color: '#d83b01', letter: 'O', desc: 'Word, Excel, PowerPoint aur 1TB OneDrive storage.' },
+    { id: 'photoshop', logo: 'logos/photoshop.png', stock: 0, name: 'Photoshop 2024', plan: 'Lifetime', price: 299, mrp: 1675, category: 'Software', badge: '', color: '#31a8ff', letter: 'Ps', desc: 'Photo editing ke liye full version setup guide ke saath.' }
+  ],
+  orders: []
+};
+
+function loadDB() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    if (!Array.isArray(parsed.products) || !Array.isArray(parsed.orders)) throw new Error('bad db');
+    return parsed;
+  } catch {
+    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+    fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), { mode: 0o600 });
+    return JSON.parse(JSON.stringify(seed));
+  }
+}
+let db = loadDB();
+function saveDB() {
+  fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, DB_FILE); // atomic write, aadha data kabhi save nahi hoga
+}
+
+// ---------- Security helpers ----------
+function audit(event, details = {}) {
+  console.log(JSON.stringify({ time: new Date().toISOString(), event, ...details }));
+}
+function sha256(text) { return crypto.createHash('sha256').update(String(text)).digest(); }
+function safeEqual(a, b) { return crypto.timingSafeEqual(sha256(a), sha256(b)); }
+
+function verifyAdminPassword(password) {
+  if (!adminConfigured() || typeof password !== 'string' || password.length > 200) return false;
+  if (ADMIN_PASSWORD_HASH) {
+    const [scheme, saltHex, hashHex] = ADMIN_PASSWORD_HASH.split('$');
+    if (scheme !== 'scrypt' || !saltHex || !hashHex) return false;
+    try {
+      const expected = Buffer.from(hashHex, 'hex');
+      const actual = crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), expected.length, { N: 16384, r: 8, p: 1 });
+      return crypto.timingSafeEqual(actual, expected);
+    } catch { return false; }
+  }
+  const expected = ADMIN_PASSWORD || 'admin123';
+  return safeEqual(password, expected);
+}
+
+// Rate limit: IP ke hisaab se, brute-force aur spam rokne ke liye
+const rateBuckets = new Map();
+function rateLimit(key, max, windowMs) {
+  const now = Date.now();
+  const bucket = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (bucket.length >= max) {
+    rateBuckets.set(key, bucket);
+    return false;
+  }
+  bucket.push(now);
+  rateBuckets.set(key, bucket);
+  if (rateBuckets.size > 10000) rateBuckets.clear();
+  return true;
+}
+function clientIP(req) {
+  if (process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-for']) {
+    return String(req.headers['x-forwarded-for']).split(',')[0].trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+// Admin sessions: cookie mein random token, server par sirf uska hash
+const sessions = new Map(); // tokenHash -> { csrf, expires }
+const SESSION_MS = 8 * 60 * 60 * 1000;
+function createSession() {
+  const token = crypto.randomBytes(32).toString('hex');
+  const csrf = crypto.randomBytes(32).toString('hex');
+  sessions.set(sha256(token).toString('hex'), { csrf, expires: Date.now() + SESSION_MS });
+  return { token, csrf };
+}
+function getSession(req) {
+  const cookie = req.headers.cookie || '';
+  const match = cookie.match(/(?:^|;\s*)admin_session=([a-f0-9]{64})/);
+  if (!match) return null;
+  const key = sha256(match[1]).toString('hex');
+  const session = sessions.get(key);
+  if (!session) return null;
+  if (session.expires < Date.now()) { sessions.delete(key); return null; }
+  return { key, ...session };
+}
+function sessionCookie(req, token, maxAgeSeconds) {
+  const https = IS_PROD || req.headers['x-forwarded-proto'] === 'https';
+  return `admin_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${https ? '; Secure' : ''}`;
+}
+
+// Input validation
+function cleanText(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+const CATEGORIES = ['OTT', 'Music', 'Software', 'Other'];
+const ORDER_STATUSES = ['Pending', 'Paid', 'Confirmed', 'Delivered', 'Cancelled'];
+const PAYMENT_METHODS = ['Telegram Payment', 'UPI', 'Telegram par confirm karunga'];
+
+// ---------- HTTP helpers ----------
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  ...(IS_PROD ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {})
+};
+function sendJSON(res, code, obj, extraHeaders = {}) {
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS, ...extraHeaders
+  });
+  res.end(JSON.stringify(obj));
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    if (!String(req.headers['content-type'] || '').includes('application/json')) {
+      return reject(Object.assign(new Error('JSON chahiye'), { status: 415 }));
+    }
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 16384) { reject(Object.assign(new Error('Data bahut bada hai'), { status: 413 })); req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+      catch { reject(Object.assign(new Error('Galat data'), { status: 400 })); }
+    });
+    req.on('error', reject);
+  });
+}
+
+// ---------- Telegram ----------
+async function telegramAPI(method, payload) {
+  if (!TELEGRAM_BOT_TOKEN) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok) audit('telegram_api_error', { method, description: data && data.description });
+    return data;
+  } catch (err) {
+    audit('telegram_api_fail', { method, error: String(err && err.name) });
+    return null;
+  } finally { clearTimeout(timer); }
+}
+function signPayload(orderId) {
+  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(orderId).digest('hex').slice(0, 32);
+  return `${orderId}.${sig}`;
+}
+function verifyPayload(payload) {
+  if (typeof payload !== 'string') return null;
+  const [orderId, sig] = payload.split('.');
+  if (!orderId || !sig) return null;
+  return safeEqual(signPayload(orderId), payload) ? orderId : null;
+}
+async function notifyAdmin(text) {
+  if (ADMIN_TELEGRAM_CHAT_ID) await telegramAPI('sendMessage', { chat_id: ADMIN_TELEGRAM_CHAT_ID, text });
+}
+async function sendInvoice(chatId, order) {
+  return telegramAPI('sendInvoice', {
+    chat_id: chatId,
+    title: `OTT MARKET — Order ${order.id}`,
+    description: order.items.map((i) => `${i.name} (${i.plan}) x${i.qty}`).join(', ').slice(0, 255),
+    payload: signPayload(order.id),
+    provider_token: TELEGRAM_PROVIDER_TOKEN,
+    currency: 'INR',
+    prices: [{ label: 'Total', amount: order.total * 100 }],
+    start_parameter: order.id
+  });
+}
+async function setupWebhook() {
+  const base = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL;
+  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_WEBHOOK_SECRET || !base) return;
+  const result = await telegramAPI('setWebhook', {
+    url: `${base.replace(/\/$/, '')}/api/telegram/webhook`,
+    secret_token: TELEGRAM_WEBHOOK_SECRET,
+    allowed_updates: ['message', 'pre_checkout_query'],
+    drop_pending_updates: false
+  });
+  audit('telegram_webhook_setup', { ok: !!(result && result.ok) });
+}
+
+async function handleTelegramWebhook(req, res) {
+  // Sirf Telegram hi is raaste se aa sakta hai: secret token check
+  const secret = req.headers['x-telegram-bot-api-secret-token'] || '';
+  if (!TELEGRAM_WEBHOOK_SECRET || !safeEqual(secret, TELEGRAM_WEBHOOK_SECRET)) {
+    audit('telegram_webhook_rejected', { ip: clientIP(req) });
+    return sendJSON(res, 401, { ok: false });
+  }
+  if (!rateLimit(`webhook:${clientIP(req)}`, 300, 15 * 60 * 1000)) return sendJSON(res, 429, { ok: false });
+
+  let update;
+  try { update = await readBody(req); }
+  catch (err) { return sendJSON(res, err.status || 400, { ok: false }); }
+
+  try {
+    // 1) Customer bot par aaya: /start pay_ORDERID -> invoice bhejo
+    const message = update.message;
+    if (message && typeof message.text === 'string') {
+      const match = message.text.trim().match(/^\/start\s+pay_([A-Za-z0-9_-]{4,32})$/);
+      if (match) {
+        const order = db.orders.find((o) => o.id === match[1]);
+        if (!order) {
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Ye order nahi mila. Website se dobara order karo.' });
+        } else if (order.paymentStatus === 'paid') {
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: `Order ${order.id} ka payment pehle hi ho chuka hai ✅` });
+        } else if (!PAYMENT_ENABLED) {
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Payment abhi setup ho raha hai. Thodi der baad try karo.' });
+        } else {
+          order.telegramChatId = message.chat.id;
+          order.paymentStatus = 'invoice_sent';
+          saveDB();
+          await sendInvoice(message.chat.id, order);
+          audit('invoice_sent', { orderId: order.id });
+        }
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (/^\/start/.test(message.text)) {
+        await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Namaste! OTT MARKET se order karne ke baad payment ke liye yahin invoice aayega.' });
+        return sendJSON(res, 200, { ok: true });
+      }
+    }
+
+    // 2) Payment se pehle Telegram poochta hai: sab sahi hai?
+    if (update.pre_checkout_query) {
+      const query = update.pre_checkout_query;
+      const orderId = verifyPayload(query.invoice_payload);
+      const order = orderId && db.orders.find((o) => o.id === orderId);
+      const valid = !!(order && order.paymentStatus !== 'paid' &&
+        query.currency === 'INR' && query.total_amount === order.total * 100);
+      await telegramAPI('answerPreCheckoutQuery', {
+        pre_checkout_query_id: query.id,
+        ok: valid,
+        ...(valid ? {} : { error_message: 'Order verify nahi hua. Website se dobara order karo.' })
+      });
+      audit('pre_checkout', { orderId: orderId || null, valid });
+      return sendJSON(res, 200, { ok: true });
+    }
+
+    // 3) Payment ho gaya: signature + amount dobara check karke hi Paid mark karo
+    const payment = message && message.successful_payment;
+    if (payment) {
+      const orderId = verifyPayload(payment.invoice_payload);
+      const order = orderId && db.orders.find((o) => o.id === orderId);
+      if (!order || payment.currency !== 'INR' || payment.total_amount !== order.total * 100) {
+        audit('payment_rejected', { orderId: orderId || null });
+        return sendJSON(res, 200, { ok: true });
+      }
+      if (order.paymentStatus === 'paid' && order.telegramChargeId === payment.telegram_payment_charge_id) {
+        return sendJSON(res, 200, { ok: true }); // duplicate webhook, dobara kuch mat karo
+      }
+      order.paymentStatus = 'paid';
+      order.status = 'Paid';
+      order.telegramChargeId = cleanText(payment.telegram_payment_charge_id, 128);
+      order.providerChargeId = cleanText(payment.provider_payment_charge_id, 128);
+      order.paidAt = new Date().toISOString();
+      order.telegramChatId = message.chat.id;
+      saveDB();
+      audit('payment_paid', { orderId: order.id, total: order.total });
+      await telegramAPI('sendMessage', {
+        chat_id: message.chat.id,
+        text: `Payment mil gaya ✅\nOrder ID: ${order.id}\nTotal: ₹${order.total}\nPlan ki details jald hi isi chat par bheji jayengi.`
+      });
+      await notifyAdmin(`💰 Naya PAID order!\nOrder ID: ${order.id}\nNaam: ${order.name}\nContact: ${order.contact}\nItems: ${order.items.map((i) => `${i.name} x${i.qty}`).join(', ')}\nTotal: ₹${order.total}`);
+      return sendJSON(res, 200, { ok: true });
+    }
+  } catch (err) {
+    audit('telegram_webhook_error', { error: String(err && err.message) });
+  }
+  return sendJSON(res, 200, { ok: true });
+}
+
+// ---------- Server ----------
+const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const p = url.pathname;
+    const ip = clientIP(req);
+
+    if (!rateLimit(`all:${ip}`, 600, 15 * 60 * 1000)) return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+
+    if (p === '/healthz') return sendJSON(res, 200, { ok: true });
+
+    if (p === '/api/config' && req.method === 'GET') {
+      return sendJSON(res, 200, { telegramPaymentEnabled: PAYMENT_ENABLED, telegramBotUsername: PAYMENT_ENABLED ? TELEGRAM_BOT_USERNAME : '' });
+    }
+
+    if (p === '/api/products' && req.method === 'GET') {
+      return sendJSON(res, 200, { products: db.products });
+    }
+
+    if (p === '/api/telegram/webhook' && req.method === 'POST') {
+      return handleTelegramWebhook(req, res);
+    }
+
+    if (p === '/api/orders' && req.method === 'POST') {
+      if (!rateLimit(`orders:${ip}`, 10, 60 * 60 * 1000)) {
+        return sendJSON(res, 429, { error: 'Bahut saare order ho gaye. Ek ghante baad try karo.' });
+      }
+      const body = await readBody(req);
+      if (body.website) return sendJSON(res, 400, { error: 'Order nahi ho paya.' }); // honeypot: bot pakda gaya
+      const name = cleanText(body.name, 60);
+      const contact = cleanText(body.contact, 60);
+      const note = cleanText(body.note, 200);
+      const payment = PAYMENT_METHODS.includes(body.payment) ? body.payment : 'Telegram par confirm karunga';
+      const items = Array.isArray(body.items) ? body.items.slice(0, 20) : [];
+      if (name.length < 2 || contact.length < 3 || !items.length) {
+        return sendJSON(res, 400, { error: 'Naam, contact aur kam se kam ek product zaroori hai.' });
+      }
+      const orderItems = [];
+      let total = 0;
+      for (const item of items) {
+        const product = db.products.find((x) => x.id === cleanText(item && item.id, 40));
+        if (!product) continue;
+        const qty = Math.max(1, Math.min(5, parseInt(item.qty) || 1));
+        const stock = Number.isFinite(product.stock) ? product.stock : 0;
+        if (stock <= 0) return sendJSON(res, 400, { error: `${product.name} abhi out of stock hai.` });
+        if (qty > stock) return sendJSON(res, 400, { error: `${product.name} sirf ${stock} bache hain, utne hi order karo.` });
+        orderItems.push({ id: product.id, name: product.name, plan: product.plan, price: product.price, qty });
+        total += product.price * qty;
+      }
+      if (!orderItems.length) return sendJSON(res, 400, { error: 'Product nahi mila.' });
+      // Stock reserve kar do, taaki ek hi plan do logo ko na bik jaye
+      for (const item of orderItems) {
+        const product = db.products.find((x) => x.id === item.id);
+        if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
+      }
+      const order = {
+        id: 'OM' + crypto.randomBytes(4).toString('hex').toUpperCase(),
+        name, contact, payment, note,
+        items: orderItems, total,
+        status: 'Pending', paymentStatus: 'unpaid',
+        createdAt: new Date().toISOString()
+      };
+      db.orders.unshift(order);
+      if (db.orders.length > 5000) db.orders.length = 5000;
+      saveDB();
+      audit('order_created', { orderId: order.id, total });
+      notifyAdmin(`🧾 Naya order!\nOrder ID: ${order.id}\nNaam: ${name}\nContact: ${contact}\nTotal: ₹${total}\nPayment: ${payment}`).catch(() => {});
+      return sendJSON(res, 201, { order: { id: order.id, name, contact, items: orderItems, total } });
+    }
+
+    // ---------- Admin ----------
+    if (p === '/api/admin/login' && req.method === 'POST') {
+      if (!rateLimit(`login:${ip}`, 5, 15 * 60 * 1000)) {
+        audit('admin_login_rate_limited', { ip });
+        return sendJSON(res, 429, { error: 'Bahut baar galat password. 15 minute baad try karo.' });
+      }
+      const body = await readBody(req);
+      if (!verifyAdminPassword(body.password)) {
+        audit('admin_login_failed', { ip });
+        await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
+        return sendJSON(res, 401, { error: 'Galat password hai.' });
+      }
+      const { token, csrf } = createSession();
+      audit('admin_login_ok', { ip });
+      return sendJSON(res, 200, { ok: true, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
+    }
+
+    if (p.startsWith('/api/admin/')) {
+      const session = getSession(req);
+      if (!session) return sendJSON(res, 401, { error: 'Pehle login karo.' });
+      // Har badlav wali request par CSRF token zaroori
+      if (req.method !== 'GET') {
+        const csrf = req.headers['x-csrf-token'] || '';
+        if (!safeEqual(csrf, session.csrf)) {
+          audit('admin_csrf_rejected', { ip, path: p });
+          return sendJSON(res, 403, { error: 'Security token galat hai. Page refresh karke dobara login karo.' });
+        }
+      }
+
+      if (p === '/api/admin/session' && req.method === 'GET') {
+        return sendJSON(res, 200, { ok: true, csrfToken: session.csrf });
+      }
+      if (p === '/api/admin/logout' && req.method === 'POST') {
+        sessions.delete(session.key);
+        return sendJSON(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, '', 0) });
+      }
+      if (p === '/api/admin/orders' && req.method === 'GET') {
+        return sendJSON(res, 200, { orders: db.orders });
+      }
+      if (p === '/api/admin/products' && req.method === 'POST') {
+        const body = await readBody(req);
+        const product = {
+          id: cleanText(body.id, 40).toLowerCase().replace(/[^a-z0-9-]/g, '') || crypto.randomBytes(4).toString('hex'),
+          name: cleanText(body.name, 80),
+          plan: cleanText(body.plan, 40),
+          price: Math.round(Number(body.price)),
+          mrp: Math.round(Number(body.mrp)) || 0,
+          category: CATEGORIES.includes(body.category) ? body.category : 'Other',
+          badge: cleanText(body.badge, 10).replace(/[^A-Za-z0-9 ]/g, ''),
+          color: /^#[0-9a-fA-F]{6}$/.test(body.color || '') ? body.color : '#7d2ae8',
+          letter: cleanText(body.letter, 2).replace(/[^A-Za-z0-9]/g, '') || cleanText(body.name, 1).toUpperCase() || 'O',
+          desc: cleanText(body.desc, 300),
+          logo: /^logos\/[a-z0-9-]+\.png$/.test(body.logo || '') ? body.logo : '',
+          stock: Math.max(0, Math.min(100000, Math.round(Number(body.stock)) || 0))
+        };
+        if (!product.name || !(product.price >= 1 && product.price <= 100000) || product.mrp > 1000000) {
+          return sendJSON(res, 400, { error: 'Naam aur sahi price zaroori hai.' });
+        }
+        const i = db.products.findIndex((x) => x.id === product.id);
+        if (i >= 0 && !product.logo) product.logo = db.products[i].logo || '';
+        if (i >= 0) db.products[i] = product; else db.products.push(product);
+        saveDB();
+        audit('admin_product_saved', { id: product.id });
+        return sendJSON(res, 200, { product });
+      }
+      const delMatch = p.match(/^\/api\/admin\/products\/([A-Za-z0-9-]+)$/);
+      if (delMatch && req.method === 'DELETE') {
+        db.products = db.products.filter((x) => x.id !== delMatch[1]);
+        saveDB();
+        audit('admin_product_deleted', { id: delMatch[1] });
+        return sendJSON(res, 200, { ok: true });
+      }
+      const statusMatch = p.match(/^\/api\/admin\/orders\/([A-Za-z0-9-]+)\/status$/);
+      if (statusMatch && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!ORDER_STATUSES.includes(body.status)) return sendJSON(res, 400, { error: 'Galat status.' });
+        const order = db.orders.find((x) => x.id === statusMatch[1]);
+        if (!order) return sendJSON(res, 404, { error: 'Order nahi mila.' });
+        const wasCancelled = order.status === 'Cancelled';
+        order.status = body.status;
+        if (body.status === 'Cancelled' && !wasCancelled && !order.stockRestored) {
+          for (const item of order.items) {
+            const product = db.products.find((x) => x.id === item.id);
+            if (product) product.stock = (product.stock || 0) + item.qty;
+          }
+          order.stockRestored = true;
+        }
+        saveDB();
+        audit('admin_order_status', { orderId: order.id, status: order.status });
+        return sendJSON(res, 200, { order });
+      }
+      return sendJSON(res, 404, { error: 'Not found' });
+    }
+
+    if (p.startsWith('/api/')) return sendJSON(res, 404, { error: 'Not found' });
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendJSON(res, 405, { error: 'Method not allowed' });
+
+    // ---------- Static files (sirf public folder, uske bahar kuch nahi) ----------
+    let file = p === '/' ? '/index.html' : p;
+    try { file = decodeURIComponent(file); } catch { return sendJSON(res, 400, { error: 'Bad request' }); }
+    const filePath = path.normalize(path.join(PUBLIC, file));
+    if (!(filePath === PUBLIC || filePath.startsWith(PUBLIC + path.sep)) ||
+        !mime[path.extname(filePath)] ||
+        !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
+      return res.end('<h1>404 - Page nahi mila</h1><a href="/">Home par jao</a>');
+    }
+    res.writeHead(200, {
+      'Content-Type': mime[path.extname(filePath)],
+      'Cache-Control': filePath.endsWith('.html') ? 'no-cache' : 'public, max-age=3600',
+      ...SECURITY_HEADERS
+    });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(filePath).pipe(res);
+  } catch (err) {
+    if (!res.headersSent) sendJSON(res, err.status || 500, { error: err.status ? err.message : 'Server error. Dobara try karo.' });
+    else res.end();
+    if (!err.status) audit('server_error', { error: String(err && err.message) });
+  }
+});
+
+server.headersTimeout = 10000;
+server.requestTimeout = 30000;
+server.listen(PORT, () => {
+  console.log(`OTT MARKET store chal raha hai: http://localhost:${PORT}`);
+  console.log(`Telegram payment: ${PAYMENT_ENABLED ? 'ON (@' + TELEGRAM_BOT_USERNAME + ')' : 'OFF (env vars set karne par on hoga)'}`);
+  setupWebhook().catch(() => {});
+});

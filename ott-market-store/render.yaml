@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: ott-market-store
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      # Admin password: dono mein se ek set karo.
+      # ADMIN_PASSWORD_HASH zyada safe hai (npm run hash-password se banta hai).
+      - key: ADMIN_PASSWORD_HASH
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Telegram payment ke liye (naya dedicated store bot banao, purana bot mat use karo)
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_USERNAME
+        sync: false
+      - key: TELEGRAM_PAYMENT_PROVIDER_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      # Order/payment ki notification kis Telegram chat par aaye (tumhari chat ID)
+      - key: ADMIN_TELEGRAM_CHAT_ID
+        sync: false

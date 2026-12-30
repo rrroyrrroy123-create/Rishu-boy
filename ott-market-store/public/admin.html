@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>OTT MARKET — Admin Panel</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<div class="wrap">
+  <a class="logo" href="index.html">OTT <span>MARKET</span></a>
+  <h1 class="page-title">Admin Panel</h1>
+  <p class="page-sub">Yahan se product add/edit karo aur orders dekho.</p>
+
+  <div class="box" id="loginBox">
+    <h2>🔐 Admin Login</h2>
+    <form id="loginForm">
+      <input type="password" id="password" placeholder="Admin password" autocomplete="current-password" required>
+      <button class="btn primary" type="submit">Login Karo</button>
+    </form>
+    <p id="loginError" class="error"></p>
+  </div>
+
+  <div id="panel" class="hidden">
+    <div class="box">
+      <div class="box-head">
+        <h2>📦 Product Add / Edit Karo</h2>
+        <button class="small-btn" id="logoutBtn">Logout</button>
+      </div>
+      <form id="productForm">
+        <input id="pId" placeholder="Product ID (jaise netflix) — edit ke liye same ID">
+        <input id="pName" placeholder="Product naam *" required>
+        <input id="pPlan" placeholder="Plan (jaise 1 Month)">
+        <select id="pCategory">
+          <option>OTT</option><option>Music</option><option>Software</option><option>Other</option>
+        </select>
+        <input id="pPrice" type="number" min="1" max="100000" placeholder="Price ₹ *" required>
+        <input id="pMrp" type="number" min="0" max="1000000" placeholder="MRP ₹ (purani price)">
+        <input id="pStock" type="number" min="0" max="100000" placeholder="Stock kitna hai (0 = Out of Stock)">
+        <input id="pBadge" placeholder="Badge (HOT / NEW / BEST)" maxlength="10">
+        <input id="pColor" type="color" value="#7d2ae8">
+        <input id="pLogo" placeholder="Logo file (jaise logos/netflix.png) — khali chhodo to purana rahega">
+        <textarea id="pDesc" placeholder="Product ki chhoti si detail" maxlength="300"></textarea>
+        <button class="btn primary" type="submit">Save Karo</button>
+      </form>
+      <p id="productMsg" class="msg"></p>
+    </div>
+
+    <div class="box">
+      <h2>🛍️ Current Products</h2>
+      <div id="productList"></div>
+    </div>
+
+    <div class="box">
+      <h2>🧾 Orders</h2>
+      <button class="small-btn refresh" id="refreshOrders">🔄 Refresh Karo</button>
+      <div id="orderList"></div>
+    </div>
+  </div>
+</div>
+<script src="admin.js"></script>
+</body>
+</html>
