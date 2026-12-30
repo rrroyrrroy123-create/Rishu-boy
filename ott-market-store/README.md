@@ -6,6 +6,8 @@ Frontend + backend dono included hain, payment seedha Telegram se hota hai.
 ## Features
 
 - **Store page** — product cards, search, category filter, cart
+- **Offer banner** — homepage ke upar Flipkart-style auto-slide banner (4 offers, dots, swipe, click par category filter). Discount % aur price product data se bante hain, isliye admin price badle to banner apne aap sahi ho jata hai
+- **Checkout contact** — customer Mobile Number (+91 prefix ke saath, sirf 10 digit) ya Telegram Username (@ prefix) chun sakta hai. Galat/fake number (1234567890, 9999999999 jaisa) frontend aur backend dono par reject hota hai; number hamesha +91XXXXXXXXXX format mein save hota hai, customer khud +91/0 lagaye to duplicate nahi hota
 - **Checkout** — naam + Telegram/WhatsApp contact ke saath order, Order ID auto banti hai
 - **Telegram payment** — order ke baad customer ko "Telegram Par Payment Karo" button milta hai, bot invoice bhejta hai, UPI/card se payment Telegram ke andar hi ho jata hai, order apne aap **PAID** mark ho jata hai
 - **Backend API** — products aur orders server par save hote hain, total server khud calculate karta hai

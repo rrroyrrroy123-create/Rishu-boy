@@ -16,6 +16,11 @@ function showPanel() {
   loadProducts();
   loadOrders();
 }
+// Session khatm ho gaya ho to chup-chaap fail hone ki jagah login par wapas bhejo
+function sessionExpired() {
+  alert('Login session khatm ho gaya hai. Dobara login karo.');
+  location.reload();
+}
 
 async function checkSession() {
   try {
@@ -32,7 +37,7 @@ function showOtpForm(challengeId) {
   document.getElementById('loginForm').classList.add('hidden');
   document.getElementById('otpForm').classList.remove('hidden');
   const msg = document.getElementById('otpMsg');
-  msg.textContent = '📲 Password sahi hai. Telegram par 6-digit OTP bheja gaya hai — 5 minute ke andar yahan dalo.';
+  msg.textContent = '📲 Password sahi hai. Telegram par 6-digit OTP bheja gaya hai — 5 minute ke andar yahan dalo. OTP na aaye to "Dobara Password Dalo" dabakar naya OTP banao.';
   msg.classList.remove('hidden');
   document.getElementById('otp').value = '';
   document.getElementById('otp').focus();
@@ -48,6 +53,9 @@ function showPasswordForm() {
 document.getElementById('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const errorEl = document.getElementById('loginError');
+  const btn = document.getElementById('loginBtn');
+  if (btn.disabled) return; // double-click par login try do baar na gini jaye
+  btn.disabled = true;
   errorEl.textContent = '';
   try {
     const res = await fetch('/api/admin/login', {
@@ -55,7 +63,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: document.getElementById('password').value })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Login fail ho gaya.');
     document.getElementById('password').value = '';
     if (data.otpRequired) {
@@ -66,12 +74,17 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
     showPanel();
   } catch (err) {
     errorEl.textContent = err.message;
+  } finally {
+    btn.disabled = false;
   }
 });
 
 document.getElementById('otpForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const errorEl = document.getElementById('loginError');
+  const btn = document.getElementById('otpBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
   errorEl.textContent = '';
   try {
     const res = await fetch('/api/admin/login/otp', {
@@ -79,7 +92,7 @@ document.getElementById('otpForm').addEventListener('submit', async (e) => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ challengeId: otpChallengeId, otp: document.getElementById('otp').value.trim() })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       // OTP expire/band ho gaya to wapas password wale form par le jao
       if (data.challengeExpired) showPasswordForm();
@@ -91,6 +104,8 @@ document.getElementById('otpForm').addEventListener('submit', async (e) => {
     showPanel();
   } catch (err) {
     errorEl.textContent = err.message;
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -106,14 +121,22 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
 });
 
 async function loadProducts() {
-  const data = await (await fetch('/api/products')).json();
-  productsCache = data.products || [];
-  document.getElementById('productList').innerHTML = productsCache.map((p) => `
+  const listEl = document.getElementById('productList');
+  try {
+    const res = await fetch('/api/products');
+    if (!res.ok) throw new Error('load fail');
+    const data = await res.json();
+    productsCache = Array.isArray(data.products) ? data.products : [];
+  } catch {
+    listEl.innerHTML = '<p class="danger">Products load nahi hue. Page refresh karo.</p>';
+    return;
+  }
+  listEl.innerHTML = productsCache.map((p) => `
     <div class="row">
       <span><b>${esc(p.name)}</b> · ${esc(p.plan)} · ₹${esc(p.price)} · ${p.stock > 0 ? `Stock: ${esc(p.stock)}` : '<span class="danger"><b>OUT OF STOCK</b></span>'} <small>(ID: ${esc(p.id)})</small></span>
       <span>
-        <button class="small-btn" data-edit="${esc(p.id)}">Edit</button>
-        <button class="small-btn danger" data-delete="${esc(p.id)}">Delete</button>
+        <button type="button" class="small-btn" data-edit="${esc(p.id)}">Edit</button>
+        <button type="button" class="small-btn danger" data-delete="${esc(p.id)}">Delete</button>
       </span>
     </div>`).join('') || '<p>Koi product nahi hai.</p>';
 }
@@ -131,23 +154,43 @@ document.getElementById('productList').addEventListener('click', async (e) => {
     document.getElementById('pPrice').value = p.price;
     document.getElementById('pMrp').value = p.mrp || '';
     document.getElementById('pBadge').value = p.badge || '';
-    document.getElementById('pColor').value = p.color || '#7d2ae8';
+    document.getElementById('pLetter').value = p.letter || '';
+    document.getElementById('pColor').value = /^#[0-9a-fA-F]{6}$/.test(p.color || '') ? p.color : '#7d2ae8';
     document.getElementById('pDesc').value = p.desc || '';
     document.getElementById('pLogo').value = p.logo || '';
     document.getElementById('pStock').value = Number.isFinite(p.stock) ? p.stock : 0;
+    document.getElementById('productMsg').textContent = `✏️ "${p.name}" edit ho raha hai — ID badloge to naya product ban jayega, purana bhi rahega.`;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   if (deleteBtn) {
-    if (!confirm('Ye product delete kar dun?')) return;
-    await fetch('/api/admin/products/' + encodeURIComponent(deleteBtn.dataset.delete), {
-      method: 'DELETE', headers: adminHeaders()
-    });
+    const p = productsCache.find((x) => x.id === deleteBtn.dataset.delete);
+    if (!confirm(`"${p ? p.name : deleteBtn.dataset.delete}" delete kar dun? Ye wapas nahi aayega.`)) return;
+    try {
+      const res = await fetch('/api/admin/products/' + encodeURIComponent(deleteBtn.dataset.delete), {
+        method: 'DELETE', headers: adminHeaders()
+      });
+      if (res.status === 401 || res.status === 403) return sessionExpired();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) alert('❌ ' + (data.error || 'Delete fail ho gaya.'));
+    } catch {
+      alert('❌ Delete fail ho gaya. Internet check karke dobara try karo.');
+    }
     loadProducts();
   }
 });
 
+function clearProductForm() {
+  document.getElementById('productForm').reset();
+  document.getElementById('pColor').value = '#7d2ae8';
+  document.getElementById('productMsg').textContent = '';
+}
+document.getElementById('productClearBtn').addEventListener('click', clearProductForm);
+
 document.getElementById('productForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const btn = document.getElementById('productSaveBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
   const body = {
     id: document.getElementById('pId').value.trim(),
     name: document.getElementById('pName').value,
@@ -156,32 +199,60 @@ document.getElementById('productForm').addEventListener('submit', async (e) => {
     price: document.getElementById('pPrice').value,
     mrp: document.getElementById('pMrp').value,
     badge: document.getElementById('pBadge').value,
+    letter: document.getElementById('pLetter').value.trim(),
     color: document.getElementById('pColor').value,
     desc: document.getElementById('pDesc').value,
     logo: document.getElementById('pLogo').value.trim(),
     stock: document.getElementById('pStock').value
   };
-  const res = await fetch('/api/admin/products', {
-    method: 'POST', headers: adminHeaders(), body: JSON.stringify(body)
-  });
-  const data = await res.json().catch(() => ({}));
-  document.getElementById('productMsg').textContent = res.ok ? '✅ Product save ho gaya.' : '❌ ' + (data.error || 'Save fail ho gaya.');
-  if (res.ok) { e.target.reset(); document.getElementById('pColor').value = '#7d2ae8'; loadProducts(); }
+  try {
+    const res = await fetch('/api/admin/products', {
+      method: 'POST', headers: adminHeaders(), body: JSON.stringify(body)
+    });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    const data = await res.json().catch(() => ({}));
+    document.getElementById('productMsg').textContent = res.ok ? '✅ Product save ho gaya.' : '❌ ' + (data.error || 'Save fail ho gaya.');
+    if (res.ok) { clearProductForm(); document.getElementById('productMsg').textContent = '✅ Product save ho gaya.'; loadProducts(); }
+  } catch {
+    document.getElementById('productMsg').textContent = '❌ Save fail ho gaya. Internet check karke dobara try karo.';
+  } finally {
+    btn.disabled = false;
+  }
 });
 
+// Contact par click karke seedha WhatsApp/Telegram kholo
+function contactHtml(contact) {
+  const value = String(contact || '');
+  if (/^\+91[6-9]\d{9}$/.test(value)) {
+    return `<a class="contact-link" href="https://wa.me/${esc(value.slice(1))}" target="_blank" rel="noopener">${esc(value)}</a>`;
+  }
+  if (/^@[A-Za-z][A-Za-z0-9_]{4,31}$/.test(value)) {
+    return `<a class="contact-link" href="https://t.me/${esc(value.slice(1))}" target="_blank" rel="noopener">${esc(value)}</a>`;
+  }
+  return esc(value);
+}
+
 async function loadOrders() {
-  const res = await fetch('/api/admin/orders', { headers: adminHeaders() });
-  if (!res.ok) return;
-  const data = await res.json();
-  document.getElementById('orderList').innerHTML = (data.orders || []).map((o) => `
+  const listEl = document.getElementById('orderList');
+  let data;
+  try {
+    const res = await fetch('/api/admin/orders', { headers: adminHeaders() });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    if (!res.ok) throw new Error('load fail');
+    data = await res.json();
+  } catch {
+    listEl.innerHTML = '<p class="danger">Orders load nahi hue. Refresh dabao.</p>';
+    return;
+  }
+  listEl.innerHTML = (data.orders || []).map((o) => `
     <div class="row">
       <span>
-        <b>${esc(o.id)}</b> · ${esc(o.name)} · ${esc(o.contact)}
+        <b>${esc(o.id)}</b> · ${esc(o.name)} · ${contactHtml(o.contact)}
         ${o.paymentStatus === 'paid' ? '<span class="paid">· PAID ✅</span>' : ''}<br>
-        <small>${o.items.map((i) => `${esc(i.name)} x${esc(i.qty)}`).join(', ')} · <b>₹${esc(o.total)}</b> · ${esc(o.payment)} · ${esc(new Date(o.createdAt).toLocaleString('en-IN'))}</small>
+        <small>${(o.items || []).map((i) => `${esc(i.name)} x${esc(i.qty)}`).join(', ')} · <b>₹${esc(o.total)}</b> · ${esc(o.payment)} · ${esc(new Date(o.createdAt).toLocaleString('en-IN'))}</small>
         ${o.note ? `<br><small>Note: ${esc(o.note)}</small>` : ''}
       </span>
-      <select data-order-status="${esc(o.id)}">
+      <select data-order-status="${esc(o.id)}" aria-label="Order status">
         ${['Pending', 'Paid', 'Confirmed', 'Delivered', 'Cancelled'].map((s) =>
           `<option ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}
       </select>
@@ -191,9 +262,25 @@ document.getElementById('refreshOrders').addEventListener('click', loadOrders);
 document.getElementById('orderList').addEventListener('change', async (e) => {
   const select = e.target.closest('select[data-order-status]');
   if (!select) return;
-  await fetch(`/api/admin/orders/${encodeURIComponent(select.dataset.orderStatus)}/status`, {
-    method: 'POST', headers: adminHeaders(), body: JSON.stringify({ status: select.value })
-  });
+  select.disabled = true;
+  try {
+    const res = await fetch(`/api/admin/orders/${encodeURIComponent(select.dataset.orderStatus)}/status`, {
+      method: 'POST', headers: adminHeaders(), body: JSON.stringify({ status: select.value })
+    });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert('❌ ' + (data.error || 'Status badal nahi paya.'));
+    }
+  } catch {
+    alert('❌ Status badal nahi paya. Internet check karke dobara try karo.');
+  } finally {
+    select.disabled = false;
+  }
+  // Stock bhi badla hoga (cancel/uncancel), dono list refresh karo —
+  // fail hone par select purane status par wapas aa jayega
+  loadOrders();
+  loadProducts();
 });
 
 checkSession();

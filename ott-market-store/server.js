@@ -13,7 +13,7 @@ const DB_FILE = path.join(ROOT, 'data', 'db.json');
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH || '';
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
-const TELEGRAM_BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
+const TELEGRAM_BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || '').trim().replace(/^@/, '');
 const TELEGRAM_PROVIDER_TOKEN = process.env.TELEGRAM_PAYMENT_PROVIDER_TOKEN || '';
 const TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || '';
 const ADMIN_TELEGRAM_CHAT_ID = process.env.ADMIN_TELEGRAM_CHAT_ID || '';
@@ -49,6 +49,9 @@ if (ADMIN_OTP_RELAY_SECRET && ADMIN_OTP_RELAY_SECRET.length < 32) {
 if (OTP_DIRECT && ADMIN_OTP_RELAY_SECRET) {
   console.warn('Admin OTP: direct mode aur relay secret dono set hain — direct mode chalega, relay pending list khali rahegi.');
 }
+if (ADMIN_PASSWORD_HASH && !/^scrypt\$[0-9a-fA-F]+\$[0-9a-fA-F]+$/.test(ADMIN_PASSWORD_HASH)) {
+  console.error('SECURITY: ADMIN_PASSWORD_HASH ka format galat hai (scrypt$salt$hash hona chahiye) — isse login kabhi nahi hoga. npm run hash-password se naya hash banao.');
+}
 
 // ---------- Seed data ----------
 const seed = {
@@ -67,11 +70,39 @@ const seed = {
 };
 
 function loadDB() {
+  let raw = null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    raw = fs.readFileSync(DB_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed.products) || !Array.isArray(parsed.orders)) throw new Error('bad db');
+    // Haath se edit ki hui db mein koi field missing ho to site crash na ho:
+    // har product ko safe default values de do
+    parsed.products = parsed.products.filter((p) => p && typeof p === 'object' && p.id).map((p) => ({
+      ...p,
+      name: typeof p.name === 'string' && p.name ? p.name : String(p.id),
+      plan: typeof p.plan === 'string' ? p.plan : '',
+      price: Number.isFinite(Number(p.price)) ? Number(p.price) : 0,
+      mrp: Number.isFinite(Number(p.mrp)) ? Number(p.mrp) : 0,
+      stock: Number.isFinite(Number(p.stock)) ? Math.max(0, Math.floor(Number(p.stock))) : 0,
+      category: typeof p.category === 'string' && p.category ? p.category : 'Other',
+      badge: typeof p.badge === 'string' ? p.badge : '',
+      color: typeof p.color === 'string' ? p.color : '#7d2ae8',
+      letter: typeof p.letter === 'string' && p.letter ? p.letter : String(p.id).slice(0, 1).toUpperCase(),
+      desc: typeof p.desc === 'string' ? p.desc : '',
+      logo: typeof p.logo === 'string' ? p.logo : ''
+    }));
+    parsed.orders = parsed.orders.filter((o) => o && typeof o === 'object' && o.id && Array.isArray(o.items));
     return parsed;
   } catch {
+    // db file hai lekin kharab hai to use seed se overwrite karne se pehle
+    // backup rakho, warna purane orders hamesha ke liye kho jayenge
+    if (raw) {
+      try {
+        const backup = `${DB_FILE}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+        fs.writeFileSync(backup, raw, { mode: 0o600 });
+        console.error(`SECURITY: data/db.json kharab mila, backup rakha hai: ${backup} — seed data se shuru kar rahe hain.`);
+      } catch { /* backup fail ho to bhi seed se chalo */ }
+    }
     fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
     fs.writeFileSync(DB_FILE, JSON.stringify(seed, null, 2), { mode: 0o600 });
     return JSON.parse(JSON.stringify(seed));
@@ -93,7 +124,7 @@ function sha256(text) { return crypto.createHash('sha256').update(String(text)).
 function safeEqual(a, b) { return crypto.timingSafeEqual(sha256(a), sha256(b)); }
 
 function verifyAdminPassword(password) {
-  if (!adminConfigured() || typeof password !== 'string' || password.length > 200) return false;
+  if (!adminConfigured() || typeof password !== 'string' || password.length > 500) return false;
   if (ADMIN_PASSWORD_HASH) {
     const [scheme, saltHex, hashHex] = ADMIN_PASSWORD_HASH.split('$');
     if (scheme !== 'scrypt' || !saltHex || !hashHex) return false;
@@ -109,16 +140,34 @@ function verifyAdminPassword(password) {
 
 // Rate limit: IP ke hisaab se, brute-force aur spam rokne ke liye
 const rateBuckets = new Map();
-function rateLimit(key, max, windowMs) {
+function pruneRateBuckets(now) {
+  // Sirf purani entries saaf karo — poora map clear karne se attacker
+  // apna login/order limit bhi reset kar sakta tha
+  if (rateBuckets.size <= 10000) return;
+  for (const [key, bucket] of rateBuckets) {
+    const fresh = bucket.filter((t) => now - t < 60 * 60 * 1000);
+    if (fresh.length) rateBuckets.set(key, fresh); else rateBuckets.delete(key);
+  }
+}
+function rateLimitCheck(key, max, windowMs) {
+  // Sirf dekho ki limit paar hui hai ya nahi, count mat badhao.
+  // Login/order mein count sirf galat try / successful order par badhta hai,
+  // taaki sahi login ya form ki chhoti galti se user lock na ho jaye.
   const now = Date.now();
   const bucket = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
-  if (bucket.length >= max) {
-    rateBuckets.set(key, bucket);
-    return false;
-  }
+  rateBuckets.set(key, bucket);
+  return bucket.length < max;
+}
+function rateLimitHit(key) {
+  const now = Date.now();
+  const bucket = rateBuckets.get(key) || [];
   bucket.push(now);
   rateBuckets.set(key, bucket);
-  if (rateBuckets.size > 10000) rateBuckets.clear();
+  pruneRateBuckets(now);
+}
+function rateLimit(key, max, windowMs) {
+  if (!rateLimitCheck(key, max, windowMs)) return false;
+  rateLimitHit(key);
   return true;
 }
 function clientIP(req) {
@@ -132,6 +181,10 @@ function clientIP(req) {
 const sessions = new Map(); // tokenHash -> { csrf, expires }
 const SESSION_MS = 8 * 60 * 60 * 1000;
 function createSession() {
+  const now = Date.now();
+  for (const [key, session] of sessions) {
+    if (session.expires < now) sessions.delete(key);
+  }
   const token = crypto.randomBytes(32).toString('hex');
   const csrf = crypto.randomBytes(32).toString('hex');
   sessions.set(sha256(token).toString('hex'), { csrf, expires: Date.now() + SESSION_MS });
@@ -202,6 +255,50 @@ const CATEGORIES = ['OTT', 'Music', 'Software', 'Other'];
 const ORDER_STATUSES = ['Pending', 'Paid', 'Confirmed', 'Delivered', 'Cancelled'];
 const PAYMENT_METHODS = ['Telegram Payment', 'UPI', 'Telegram par confirm karunga'];
 
+// Contact validation: ya to sahi Indian mobile number, ya Telegram username.
+// Mobile: exactly 10 digit, pehla digit 6-9, obvious fake pattern reject.
+// Customer +91 / 91 / 0 khud laga de to bhi duplicate nahi hoga —
+// save hamesha +91XXXXXXXXXX format mein hoga. Username @ ke saath save hoga.
+function isFakeMobile(digits) {
+  if (/^(\d)\1{9}$/.test(digits)) return true; // 0000000000, 1111111111, 9999999999...
+  if (/^(\d{2})\1{4}$/.test(digits)) return true; // 1212121212 jaisa dohra pattern
+  if (/^(\d{3})\1{2}\d$/.test(digits) && digits[9] === digits[0]) return true;
+  if (/^(\d{5})\1$/.test(digits)) return true; // 1234512345 jaisa pattern
+  const freq = {};
+  for (const d of digits) freq[d] = (freq[d] || 0) + 1;
+  if (Math.max(...Object.values(freq)) >= 9) return true; // 6000000000, 9999999998 jaisa // 1231231231 jaisa pattern
+  // Seedha chadhta/utarta sequence: 1234567890, 9876543210, 6789012345...
+  let ascending = true;
+  let descending = true;
+  for (let i = 1; i < digits.length; i++) {
+    const prev = Number(digits[i - 1]);
+    const cur = Number(digits[i]);
+    if (cur !== (prev + 1) % 10) ascending = false;
+    if (cur !== (prev + 9) % 10) descending = false;
+  }
+  return ascending || descending;
+}
+function normalizeContact(raw) {
+  const value = cleanText(raw, 60);
+  if (!value) return null;
+  // Telegram username: @username ya sirf username (letter se shuru, 5-32 character)
+  const username = value.replace(/^@/, '');
+  if (/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(username) && !/^\d+$/.test(username)) {
+    return '@' + username;
+  }
+  if (value.startsWith('@')) return null; // @ lagaya hai lekin username galat hai
+  // Mobile number: space, dash, bracket hatao, phir +91 / 91 / 0 prefix hatao
+  let digits = value.replace(/[\s\-()]/g, '');
+  if (digits.startsWith('+91')) digits = digits.slice(3);
+  else if (digits.startsWith('+')) return null; // dusre desh ka number nahi chalega
+  else if (/^91\d{10}$/.test(digits)) digits = digits.slice(2);
+  else if (/^0\d{10}$/.test(digits)) digits = digits.slice(1);
+  if (!/^[6-9]\d{9}$/.test(digits)) return null;
+  if (isFakeMobile(digits)) return null;
+  return '+91' + digits;
+}
+const CONTACT_ERROR = 'Sahi 10-digit mobile number dalo (6-9 se shuru hone wala, jaise 98765 43210) ya apna Telegram username dalo.';
+
 // ---------- HTTP helpers ----------
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -227,13 +324,17 @@ function readBody(req) {
       return reject(Object.assign(new Error('JSON chahiye'), { status: 415 }));
     }
     let size = 0;
+    let tooLarge = false;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 16384) { reject(Object.assign(new Error('Data bahut bada hai'), { status: 413 })); req.destroy(); return; }
+      // Limit se bada data memory mein mat rakho, lekin connection bhi mat todo —
+      // warna user ko sahi 413 error ki jagah tooti hui request dikhti hai
+      if (size > 16384) { tooLarge = true; chunks.length = 0; return; }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) return reject(Object.assign(new Error('Data bahut bada hai'), { status: 413 }));
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
       catch { reject(Object.assign(new Error('Galat data'), { status: 400 })); }
     });
@@ -273,7 +374,12 @@ function verifyPayload(payload) {
   return safeEqual(signPayload(orderId), payload) ? orderId : null;
 }
 async function notifyAdmin(text) {
-  if (ADMIN_TELEGRAM_CHAT_ID) await telegramAPI('sendMessage', { chat_id: ADMIN_TELEGRAM_CHAT_ID, text });
+  // Payment bot na ho to OTP wale bot se hi notification bhej do,
+  // warna sirf OTP bot set hone par order ki khabar kabhi nahi milti thi
+  const token = TELEGRAM_BOT_TOKEN || ADMIN_OTP_BOT_TOKEN;
+  if (ADMIN_TELEGRAM_CHAT_ID && token) {
+    await telegramAPI('sendMessage', { chat_id: ADMIN_TELEGRAM_CHAT_ID, text }, token);
+  }
 }
 async function sendAdminOtp(otp, ip) {
   const time = new Date().toLocaleString('en-IN', {
@@ -332,6 +438,8 @@ async function handleTelegramWebhook(req, res) {
           await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Ye order nahi mila. Website se dobara order karo.' });
         } else if (order.paymentStatus === 'paid') {
           await telegramAPI('sendMessage', { chat_id: message.chat.id, text: `Order ${order.id} ka payment pehle hi ho chuka hai ✅` });
+        } else if (order.status === 'Cancelled') {
+          await telegramAPI('sendMessage', { chat_id: message.chat.id, text: `Order ${order.id} cancel ho chuka hai, iska payment mat karo. Naya order website se karo.` });
         } else if (!PAYMENT_ENABLED) {
           await telegramAPI('sendMessage', { chat_id: message.chat.id, text: 'Payment abhi setup ho raha hai. Thodi der baad try karo.' });
         } else {
@@ -354,7 +462,7 @@ async function handleTelegramWebhook(req, res) {
       const query = update.pre_checkout_query;
       const orderId = verifyPayload(query.invoice_payload);
       const order = orderId && db.orders.find((o) => o.id === orderId);
-      const valid = !!(order && order.paymentStatus !== 'paid' &&
+      const valid = !!(order && order.paymentStatus !== 'paid' && order.status !== 'Cancelled' &&
         query.currency === 'INR' && query.total_amount === order.total * 100);
       await telegramAPI('answerPreCheckoutQuery', {
         pre_checkout_query_id: query.id,
@@ -377,14 +485,31 @@ async function handleTelegramWebhook(req, res) {
       if (order.paymentStatus === 'paid' && order.telegramChargeId === payment.telegram_payment_charge_id) {
         return sendJSON(res, 200, { ok: true }); // duplicate webhook, dobara kuch mat karo
       }
+      if (order.paymentStatus === 'paid') {
+        // Dusri baar payment aa gaya (alag charge) — purani entry mat badlo,
+        // admin ko turant batao taaki refund ho sake
+        audit('payment_duplicate', { orderId: order.id, total: order.total });
+        await notifyAdmin(`⚠️ Order ${order.id} par dusra payment aa gaya hai (₹${order.total}). Customer ko refund check karo.`);
+        return sendJSON(res, 200, { ok: true });
+      }
+      const wasCancelled = order.status === 'Cancelled';
       order.paymentStatus = 'paid';
       order.status = 'Paid';
       order.telegramChargeId = cleanText(payment.telegram_payment_charge_id, 128);
       order.providerChargeId = cleanText(payment.provider_payment_charge_id, 128);
       order.paidAt = new Date().toISOString();
       order.telegramChatId = message.chat.id;
+      if (wasCancelled && order.stockRestored) {
+        // Cancel par stock wapas mil chuka tha, ab payment aa gaya hai to
+        // stock dobara ghatao (jitna hai utna), warna wahi plan dobara bikega
+        for (const item of order.items) {
+          const product = db.products.find((x) => x.id === item.id);
+          if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
+        }
+        order.stockRestored = false;
+      }
       saveDB();
-      audit('payment_paid', { orderId: order.id, total: order.total });
+      audit('payment_paid', { orderId: order.id, total: order.total, wasCancelled });
       await telegramAPI('sendMessage', {
         chat_id: message.chat.id,
         text: `Payment mil gaya ✅\nOrder ID: ${order.id}\nTotal: ₹${order.total}\nPlan ki details jald hi isi chat par bheji jayengi.`
@@ -407,9 +532,11 @@ const server = http.createServer(async (req, res) => {
     const p = url.pathname;
     const ip = clientIP(req);
 
-    if (!rateLimit(`all:${ip}`, 600, 15 * 60 * 1000)) return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
-
+    // Health check rate limit se bahar rakho — Render baar-baar ping karta hai,
+    // 429 milne par woh service ko band samajh kar restart kar sakta hai
     if (p === '/healthz') return sendJSON(res, 200, { ok: true });
+
+    if (!rateLimit(`all:${ip}`, 600, 15 * 60 * 1000)) return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
 
     if (p === '/api/config' && req.method === 'GET') {
       return sendJSON(res, 200, { telegramPaymentEnabled: PAYMENT_ENABLED, telegramBotUsername: PAYMENT_ENABLED ? TELEGRAM_BOT_USERNAME : '' });
@@ -424,39 +551,57 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/orders' && req.method === 'POST') {
-      if (!rateLimit(`orders:${ip}`, 10, 60 * 60 * 1000)) {
-        return sendJSON(res, 429, { error: 'Bahut saare order ho gaye. Ek ghante baad try karo.' });
-      }
       const body = await readBody(req);
       if (body.website) return sendJSON(res, 400, { error: 'Order nahi ho paya.' }); // honeypot: bot pakda gaya
       const name = cleanText(body.name, 60);
-      const contact = cleanText(body.contact, 60);
+      const contact = normalizeContact(body.contact);
       const note = cleanText(body.note, 200);
-      const payment = PAYMENT_METHODS.includes(body.payment) ? body.payment : 'Telegram par confirm karunga';
+      let payment = PAYMENT_METHODS.includes(body.payment) ? body.payment : 'Telegram par confirm karunga';
+      // Telegram payment setup hi nahi hai to customer ko invoice ka jhootha
+      // bharosa mat do — order normal confirm wale flow mein chala jayega
+      if (payment === 'Telegram Payment' && !PAYMENT_ENABLED) payment = 'Telegram par confirm karunga';
       const items = Array.isArray(body.items) ? body.items.slice(0, 20) : [];
-      if (name.length < 2 || contact.length < 3 || !items.length) {
-        return sendJSON(res, 400, { error: 'Naam, contact aur kam se kam ek product zaroori hai.' });
+      if (name.length < 2 || !items.length) {
+        return sendJSON(res, 400, { error: 'Naam aur kam se kam ek product zaroori hai.' });
+      }
+      if (!contact) return sendJSON(res, 400, { error: CONTACT_ERROR });
+      // Ek hi product baar-baar bhejne par quantity pehle jodo, warna
+      // stock check har line par alag hota tha aur stock se zyada bik jata tha
+      const qtyById = new Map();
+      for (const item of items) {
+        const id = cleanText(item && item.id, 40);
+        if (!id) continue;
+        const qty = Math.max(1, Math.min(5, parseInt(item.qty) || 1));
+        qtyById.set(id, (qtyById.get(id) || 0) + qty);
       }
       const orderItems = [];
       let total = 0;
-      for (const item of items) {
-        const product = db.products.find((x) => x.id === cleanText(item && item.id, 40));
+      for (const [id, rawQty] of qtyById) {
+        const product = db.products.find((x) => x.id === id);
         if (!product) continue;
-        const qty = Math.max(1, Math.min(5, parseInt(item.qty) || 1));
+        const qty = Math.min(5, rawQty); // ek product zyada se zyada 5
         const stock = Number.isFinite(product.stock) ? product.stock : 0;
         if (stock <= 0) return sendJSON(res, 400, { error: `${product.name} abhi out of stock hai.` });
         if (qty > stock) return sendJSON(res, 400, { error: `${product.name} sirf ${stock} bache hain, utne hi order karo.` });
         orderItems.push({ id: product.id, name: product.name, plan: product.plan, price: product.price, qty });
         total += product.price * qty;
       }
-      if (!orderItems.length) return sendJSON(res, 400, { error: 'Product nahi mila.' });
+      if (!orderItems.length) return sendJSON(res, 400, { error: 'Product nahi mila. Page refresh karke dobara try karo.' });
+      // Order limit sirf successful order par gino — galat number/form ki
+      // galti par customer ek ghante ke liye lock nahi hona chahiye
+      if (!rateLimitCheck(`orders:${ip}`, 10, 60 * 60 * 1000)) {
+        return sendJSON(res, 429, { error: 'Bahut saare order ho gaye. Ek ghante baad try karo.' });
+      }
+      rateLimitHit(`orders:${ip}`);
       // Stock reserve kar do, taaki ek hi plan do logo ko na bik jaye
       for (const item of orderItems) {
         const product = db.products.find((x) => x.id === item.id);
         if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
       }
       const order = {
-        id: 'OM' + crypto.randomBytes(4).toString('hex').toUpperCase(),
+        // 12 hex character — purana 8 wala ID guess karna aasaan tha,
+        // aur usi ID se Telegram invoice bhi mil jata tha
+        id: 'OM' + crypto.randomBytes(6).toString('hex').toUpperCase(),
         name, contact, payment, note,
         items: orderItems, total,
         status: 'Pending', paymentStatus: 'unpaid',
@@ -467,7 +612,7 @@ const server = http.createServer(async (req, res) => {
       saveDB();
       audit('order_created', { orderId: order.id, total });
       notifyAdmin(`🧾 Naya order!\nOrder ID: ${order.id}\nNaam: ${name}\nContact: ${contact}\nTotal: ₹${total}\nPayment: ${payment}`).catch(() => {});
-      return sendJSON(res, 201, { order: { id: order.id, name, contact, items: orderItems, total } });
+      return sendJSON(res, 201, { order: { id: order.id, name, contact, payment, items: orderItems, total } });
     }
 
     // ---------- Admin ----------
@@ -503,12 +648,15 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/admin/login' && req.method === 'POST') {
-      if (!rateLimit(`login:${ip}`, 5, 15 * 60 * 1000)) {
+      // Limit sirf galat password par gino — sahi login baar-baar karne par
+      // admin khud lock ho jata tha
+      if (!rateLimitCheck(`login:${ip}`, 5, 15 * 60 * 1000)) {
         audit('admin_login_rate_limited', { ip });
         return sendJSON(res, 429, { error: 'Bahut baar galat password. 15 minute baad try karo.' });
       }
       const body = await readBody(req);
       if (!verifyAdminPassword(body.password)) {
+        rateLimitHit(`login:${ip}`);
         audit('admin_login_failed', { ip });
         await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
         return sendJSON(res, 401, { error: 'Galat password hai.' });
@@ -537,7 +685,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/admin/login/otp' && req.method === 'POST') {
-      if (!rateLimit(`otp:${ip}`, 10, 15 * 60 * 1000)) {
+      if (!rateLimitCheck(`otp:${ip}`, 10, 15 * 60 * 1000)) {
         audit('admin_otp_rate_limited', { ip });
         return sendJSON(res, 429, { error: 'Bahut baar OTP try kiya. 15 minute baad dobara login karo.' });
       }
@@ -554,6 +702,7 @@ const server = http.createServer(async (req, res) => {
       const valid = /^\d{6}$/.test(otp) &&
         crypto.timingSafeEqual(Buffer.from(otpHash(challengeId, otp), 'hex'), Buffer.from(challenge.otpHash, 'hex'));
       if (!valid) {
+        rateLimitHit(`otp:${ip}`);
         challenge.attempts += 1;
         audit('admin_otp_failed', { ip, attempts: challenge.attempts });
         await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
@@ -593,25 +742,38 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/admin/products' && req.method === 'POST') {
         const body = await readBody(req);
+        const id = cleanText(body.id, 40).toLowerCase().replace(/[^a-z0-9-]/g, '') || crypto.randomBytes(4).toString('hex');
+        const i = db.products.findIndex((x) => x.id === id);
+        const existing = i >= 0 ? db.products[i] : null;
+        const stockGiven = body.stock !== '' && body.stock !== undefined && body.stock !== null;
         const product = {
-          id: cleanText(body.id, 40).toLowerCase().replace(/[^a-z0-9-]/g, '') || crypto.randomBytes(4).toString('hex'),
+          id,
           name: cleanText(body.name, 80),
           plan: cleanText(body.plan, 40),
           price: Math.round(Number(body.price)),
           mrp: Math.round(Number(body.mrp)) || 0,
           category: CATEGORIES.includes(body.category) ? body.category : 'Other',
           badge: cleanText(body.badge, 10).replace(/[^A-Za-z0-9 ]/g, ''),
-          color: /^#[0-9a-fA-F]{6}$/.test(body.color || '') ? body.color : '#7d2ae8',
-          letter: cleanText(body.letter, 2).replace(/[^A-Za-z0-9]/g, '') || cleanText(body.name, 1).toUpperCase() || 'O',
+          color: /^#[0-9a-fA-F]{6}$/.test(body.color || '') ? body.color : (existing && existing.color) || '#7d2ae8',
+          // Edit par letter khali chhodo to purana letter hi rahe —
+          // pehle ChatGPT ka "AI" edit karte hi "C" ban jata tha
+          letter: cleanText(body.letter, 2).replace(/[^A-Za-z0-9]/g, '') ||
+            (existing && existing.letter) || cleanText(body.name, 1).toUpperCase() || 'O',
           desc: cleanText(body.desc, 300),
           logo: /^logos\/[a-z0-9-]+\.png$/.test(body.logo || '') ? body.logo : '',
-          stock: Math.max(0, Math.min(100000, Math.round(Number(body.stock)) || 0))
+          // Edit par stock khali chhodne se product galti se out-of-stock
+          // nahi hona chahiye; naya product ho to stock 0 se shuru hoga
+          stock: stockGiven
+            ? Math.max(0, Math.min(100000, Math.round(Number(body.stock)) || 0))
+            : (existing && Number.isFinite(existing.stock) ? existing.stock : 0)
         };
-        if (!product.name || !(product.price >= 1 && product.price <= 100000) || product.mrp > 1000000) {
+        if (!product.name || !(product.price >= 1 && product.price <= 100000) || product.mrp < 0 || product.mrp > 1000000) {
           return sendJSON(res, 400, { error: 'Naam aur sahi price zaroori hai.' });
         }
-        const i = db.products.findIndex((x) => x.id === product.id);
-        if (i >= 0 && !product.logo) product.logo = db.products[i].logo || '';
+        if (product.mrp && product.mrp < product.price) {
+          return sendJSON(res, 400, { error: 'MRP price se kam nahi ho sakta. MRP sahi dalo ya khali chhodo.' });
+        }
+        if (existing && !product.logo) product.logo = existing.logo || '';
         if (i >= 0) db.products[i] = product; else db.products.push(product);
         saveDB();
         audit('admin_product_saved', { id: product.id });
@@ -619,6 +781,9 @@ const server = http.createServer(async (req, res) => {
       }
       const delMatch = p.match(/^\/api\/admin\/products\/([A-Za-z0-9-]+)$/);
       if (delMatch && req.method === 'DELETE') {
+        if (!db.products.some((x) => x.id === delMatch[1])) {
+          return sendJSON(res, 404, { error: 'Product nahi mila. Page refresh karo.' });
+        }
         db.products = db.products.filter((x) => x.id !== delMatch[1]);
         saveDB();
         audit('admin_product_deleted', { id: delMatch[1] });
@@ -631,6 +796,22 @@ const server = http.createServer(async (req, res) => {
         const order = db.orders.find((x) => x.id === statusMatch[1]);
         if (!order) return sendJSON(res, 404, { error: 'Order nahi mila.' });
         const wasCancelled = order.status === 'Cancelled';
+        if (wasCancelled && body.status !== 'Cancelled' && order.stockRestored) {
+          // Cancel ke baad order phir chalu kar rahe ho to stock dobara
+          // ghataana padega, warna wahi plan dusre ko bhi bik jayega.
+          // Stock kam ho to status badalne se roko, pehle stock badhao.
+          for (const item of order.items) {
+            const product = db.products.find((x) => x.id === item.id);
+            if (product && (product.stock || 0) < item.qty) {
+              return sendJSON(res, 400, { error: `${product.name} ka stock kam hai (${product.stock || 0} bacha hai). Pehle stock badhao, phir order chalu karo.` });
+            }
+          }
+          for (const item of order.items) {
+            const product = db.products.find((x) => x.id === item.id);
+            if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
+          }
+          order.stockRestored = false;
+        }
         order.status = body.status;
         if (body.status === 'Cancelled' && !wasCancelled && !order.stockRestored) {
           for (const item of order.items) {
@@ -675,6 +856,14 @@ const server = http.createServer(async (req, res) => {
 
 server.headersTimeout = 10000;
 server.requestTimeout = 30000;
+// Render redeploy/restart par band hone ka signal bhejta hai —
+// chal rahi request poori karke saaf band ho jao
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}
 server.listen(PORT, () => {
   console.log(`OTT MARKET store chal raha hai: http://localhost:${PORT}`);
   console.log(`Telegram payment: ${PAYMENT_ENABLED ? 'ON (@' + TELEGRAM_BOT_USERNAME + ')' : 'OFF (env vars set karne par on hoga)'}`);

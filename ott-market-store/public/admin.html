@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex, nofollow">
 <title>OTT MARKET — Admin Panel</title>
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="admin.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="admin.css?v=2">
 </head>
 <body>
 <div class="wrap">
@@ -18,12 +19,12 @@
     <h2>🔐 Admin Login</h2>
     <form id="loginForm">
       <input type="password" id="password" placeholder="Admin password" autocomplete="current-password" required>
-      <button class="btn primary" type="submit">Login Karo</button>
+      <button class="btn primary" type="submit" id="loginBtn">Login Karo</button>
     </form>
     <p id="otpMsg" class="msg hidden"></p>
     <form id="otpForm" class="hidden">
       <input type="text" id="otp" placeholder="Telegram par aaya 6-digit OTP" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
-      <button class="btn primary" type="submit">OTP Verify Karo</button>
+      <button class="btn primary" type="submit" id="otpBtn">OTP Verify Karo</button>
       <button class="small-btn" type="button" id="otpBackBtn">Dobara Password Dalo</button>
     </form>
     <p id="loginError" class="error"></p>
@@ -33,23 +34,25 @@
     <div class="box">
       <div class="box-head">
         <h2>📦 Product Add / Edit Karo</h2>
-        <button class="small-btn" id="logoutBtn">Logout</button>
+        <button class="small-btn" id="logoutBtn" type="button">Logout</button>
       </div>
       <form id="productForm">
-        <input id="pId" placeholder="Product ID (jaise netflix) — edit ke liye same ID">
-        <input id="pName" placeholder="Product naam *" required>
-        <input id="pPlan" placeholder="Plan (jaise 1 Month)">
-        <select id="pCategory">
+        <input id="pId" placeholder="Product ID (jaise netflix) — edit ke liye same ID" maxlength="40" aria-label="Product ID">
+        <input id="pName" placeholder="Product naam *" required maxlength="80" aria-label="Product naam">
+        <input id="pPlan" placeholder="Plan (jaise 1 Month)" maxlength="40" aria-label="Plan">
+        <select id="pCategory" aria-label="Category">
           <option>OTT</option><option>Music</option><option>Software</option><option>Other</option>
         </select>
-        <input id="pPrice" type="number" min="1" max="100000" placeholder="Price ₹ *" required>
-        <input id="pMrp" type="number" min="0" max="1000000" placeholder="MRP ₹ (purani price)">
-        <input id="pStock" type="number" min="0" max="100000" placeholder="Stock kitna hai (0 = Out of Stock)">
-        <input id="pBadge" placeholder="Badge (HOT / NEW / BEST)" maxlength="10">
-        <input id="pColor" type="color" value="#7d2ae8">
-        <input id="pLogo" placeholder="Logo file (jaise logos/netflix.png) — khali chhodo to purana rahega">
-        <textarea id="pDesc" placeholder="Product ki chhoti si detail" maxlength="300"></textarea>
-        <button class="btn primary" type="submit">Save Karo</button>
+        <input id="pPrice" type="number" min="1" max="100000" step="1" placeholder="Price ₹ *" required aria-label="Price">
+        <input id="pMrp" type="number" min="0" max="1000000" step="1" placeholder="MRP ₹ (purani price, price se kam nahi)" aria-label="MRP">
+        <input id="pStock" type="number" min="0" max="100000" step="1" placeholder="Stock kitna hai * (0 = Out of Stock)" required aria-label="Stock">
+        <input id="pBadge" placeholder="Badge (HOT / NEW / BEST)" maxlength="10" aria-label="Badge">
+        <input id="pLetter" placeholder="Logo letter (jaise N, AI, Ps)" maxlength="2" aria-label="Logo letter">
+        <input id="pColor" type="color" value="#7d2ae8" aria-label="Logo ka rang">
+        <input id="pLogo" placeholder="Logo file (jaise logos/netflix.png) — khali chhodo to purana rahega" maxlength="60" aria-label="Logo file">
+        <textarea id="pDesc" placeholder="Product ki chhoti si detail" maxlength="300" aria-label="Product detail"></textarea>
+        <button class="btn primary" type="submit" id="productSaveBtn">Save Karo</button>
+        <button class="small-btn" type="button" id="productClearBtn">Form Clear Karo (Naya Product)</button>
       </form>
       <p id="productMsg" class="msg"></p>
     </div>
@@ -61,11 +64,11 @@
 
     <div class="box">
       <h2>🧾 Orders</h2>
-      <button class="small-btn refresh" id="refreshOrders">🔄 Refresh Karo</button>
+      <button class="small-btn refresh" id="refreshOrders" type="button">🔄 Refresh Karo</button>
       <div id="orderList"></div>
     </div>
   </div>
 </div>
-<script src="admin.js"></script>
+<script src="admin.js?v=2"></script>
 </body>
 </html>
