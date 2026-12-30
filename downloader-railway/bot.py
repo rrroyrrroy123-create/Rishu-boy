@@ -295,6 +295,8 @@ def probe_heights(url):
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             info = json.loads(p.stdout)
+            if not isinstance(info, dict):
+                continue
         except Exception as e:
             log("probe fail", client, type(e).__name__)
             continue
@@ -516,15 +518,20 @@ def start_bgutil():
                                 BGUTIL_VERSION, "--depth", "1",
                                 "https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git",
                                 BGUTIL_DIR], capture_output=True, text=True, timeout=300)
-                subprocess.run(["npm", "ci"], cwd=server, capture_output=True,
-                               text=True, timeout=900)
-                subprocess.run(["npx", "tsc"], cwd=server, capture_output=True,
-                               text=True, timeout=300)
+                r = subprocess.run(["npm", "ci"], cwd=server, capture_output=True,
+                                   text=True, timeout=900)
+                log("bgutil npm ci rc=", r.returncode,
+                    (r.stderr or "")[-300:] if r.returncode else "")
+                r = subprocess.run(["npx", "tsc"], cwd=server, capture_output=True,
+                                   text=True, timeout=300)
+                log("bgutil tsc rc=", r.returncode,
+                    (r.stderr or r.stdout or "")[-300:] if r.returncode else "")
             if os.path.exists(os.path.join(server, "build", "main.js")):
                 log("bgutil PO token server port 4416 par shuru")
-                subprocess.run(["node", "build/main.js", "--port", "4416"],
-                               cwd=server, capture_output=True, text=True)
-                log("bgutil server band ho gaya")
+                r = subprocess.run(["node", "build/main.js", "--port", "4416"],
+                                   cwd=server, capture_output=True, text=True)
+                log("bgutil server band ho gaya rc=", r.returncode,
+                    "err=", (r.stderr or r.stdout or "")[-500:])
             else:
                 log("bgutil setup fail, bina PO token ke chalega")
         except Exception as e:
