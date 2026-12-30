@@ -17,6 +17,7 @@ Frontend + backend dono included hain, payment seedha Telegram se hota hai.
 
 - Admin password production mein kam se kam 16 character ka hona chahiye, warna admin panel band rahega. Sabse safe: `npm run hash-password` se hash banao aur Render mein `ADMIN_PASSWORD_HASH` set karo — asli password kahin save hi nahi hota
 - Login par rate limit: 5 galat try ke baad 15 minute lock, har galat try par delay
+- **Admin login OTP (Telegram)** — password sahi hone ke baad 6-digit OTP Telegram par aata hai, bina OTP session nahi milta. OTP server par sirf hash mein rehta hai, 5 minute mein expire, 5 galat try par band, ek OTP sirf ek baar chalta hai. OTP bhejna fail ho to login hi band (fail-closed)
 - Session cookie HttpOnly + SameSite=Strict + Secure, server par sirf token ka hash, 8 ghante mein expire
 - Har admin badlav par CSRF token check
 - XSS protection: saara user data escape hota hai, CSP header inline script band karta hai
@@ -48,6 +49,20 @@ Phir bhi yaad rakho: koi bhi system 100% uncrackable nahi hota. Sabse bada risk 
 5. Website se ek chhota test order karke payment karke dekho. Order admin panel mein PAID dikhna chahiye.
 
 Jab tak ye env vars set nahi hain, website normal chalegi aur customer ko order copy karke Telegram par bhejne ka button dikhega. Payment button apne aap tabhi aayega jab setup poora hoga.
+
+## Admin login OTP setup (Telegram)
+
+Password ke baad OTP mangne ke liye Render ke environment variables mein ye set karo:
+
+- `ADMIN_TELEGRAM_CHAT_ID` — tumhari apni Telegram chat ID (OTP yahin aayega)
+- `ADMIN_OTP_BOT_TOKEN` — OTP bhejne wale bot ka token (optional: ye na do to `TELEGRAM_BOT_TOKEN` wala bot hi OTP bhejega)
+
+Dhyaan do:
+
+- OTP tabhi required hoga jab bot token (upar dono mein se koi ek) **aur** `ADMIN_TELEGRAM_CHAT_ID` dono set hon. Ek bhi missing ho to purana sirf-password login chalega (local preview ke liye theek hai, live par dono set rakho).
+- Agar payment bot ka token aur chat ID pehle se set hain, to OTP apne aap on ho jayega — alag se kuch karne ki zaroorat nahi.
+- Bot tumhe tabhi message bhej sakta hai jab tumne us bot ko Telegram par pehle `/start` kiya ho. OTP on karne se pehle bot ko ek baar `/start` zaroor karo, warna OTP nahi aayega aur login band rahega (503 error).
+- OTP message mein login ki IP aur time bhi aata hai — agar login tumne nahi kiya ho to password turant badlo.
 
 ## Apne computer par chalao
 

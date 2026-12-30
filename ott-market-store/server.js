@@ -17,6 +17,10 @@ const TELEGRAM_BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || '').replace(
 const TELEGRAM_PROVIDER_TOKEN = process.env.TELEGRAM_PAYMENT_PROVIDER_TOKEN || '';
 const TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || '';
 const ADMIN_TELEGRAM_CHAT_ID = process.env.ADMIN_TELEGRAM_CHAT_ID || '';
+// Admin login OTP: alag bot token de sakte ho, warna payment wala bot hi OTP bhejega
+const ADMIN_OTP_BOT_TOKEN = process.env.ADMIN_OTP_BOT_TOKEN || TELEGRAM_BOT_TOKEN;
+// Dono set hon tabhi OTP required hai; warna purana password-only login (local preview)
+const OTP_REQUIRED = !!(ADMIN_OTP_BOT_TOKEN && ADMIN_TELEGRAM_CHAT_ID);
 const SIGNING_SECRET = process.env.SESSION_SECRET || TELEGRAM_WEBHOOK_SECRET || crypto.randomBytes(32).toString('hex');
 const PAYMENT_ENABLED = !!(TELEGRAM_BOT_TOKEN && TELEGRAM_BOT_USERNAME && TELEGRAM_PROVIDER_TOKEN && TELEGRAM_WEBHOOK_SECRET);
 
@@ -30,6 +34,9 @@ if (IS_PROD && !adminConfigured()) {
 }
 if (!IS_PROD && !ADMIN_PASSWORD && !ADMIN_PASSWORD_HASH) {
   console.warn('Local mode: admin password "admin123" hai. Live karne se pehle strong password set karna.');
+}
+if (!OTP_REQUIRED && (ADMIN_OTP_BOT_TOKEN || ADMIN_TELEGRAM_CHAT_ID)) {
+  console.warn('SECURITY: Admin OTP aadha configured hai (bot token ya ADMIN_TELEGRAM_CHAT_ID missing) — OTP band hai, sirf password chalega. Dono set karo.');
 }
 
 // ---------- Seed data ----------
@@ -134,6 +141,26 @@ function sessionCookie(req, token, maxAgeSeconds) {
   return `admin_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${https ? '; Secure' : ''}`;
 }
 
+// Admin login OTP challenges: server par OTP ka sirf HMAC hash, asli OTP kabhi save nahi hota
+const otpChallenges = new Map(); // sha256(challengeId) -> { otpHash, expires, attempts }
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+function otpHash(challengeId, otp) {
+  return crypto.createHmac('sha256', SIGNING_SECRET).update(`${challengeId}:${otp}`).digest('hex');
+}
+function createOtpChallenge() {
+  // Ek samay par sirf sabse naya OTP valid rakho, purane challenge khatm
+  otpChallenges.clear();
+  const challengeId = crypto.randomBytes(32).toString('hex');
+  const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  otpChallenges.set(sha256(challengeId).toString('hex'), {
+    otpHash: otpHash(challengeId, otp),
+    expires: Date.now() + OTP_TTL_MS,
+    attempts: 0
+  });
+  return { challengeId, otp };
+}
+
 // Input validation
 function cleanText(value, max) {
   if (typeof value !== 'string') return '';
@@ -183,12 +210,13 @@ function readBody(req) {
 }
 
 // ---------- Telegram ----------
-async function telegramAPI(method, payload) {
-  if (!TELEGRAM_BOT_TOKEN) return null;
+// token parameter: OTP ke liye alag bot use ho sakta hai, payment flow default token par hi rahega
+async function telegramAPI(method, payload, token = TELEGRAM_BOT_TOKEN) {
+  if (!token) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${method}`, {
+    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -214,6 +242,15 @@ function verifyPayload(payload) {
 }
 async function notifyAdmin(text) {
   if (ADMIN_TELEGRAM_CHAT_ID) await telegramAPI('sendMessage', { chat_id: ADMIN_TELEGRAM_CHAT_ID, text });
+}
+async function sendAdminOtp(otp, ip) {
+  const time = new Date().toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
+  });
+  const text = `🔐 OTT MARKET Admin Login OTP\n\nTumhara OTP hai: ${otp}\nYe OTP 5 minute mein expire ho jayega.\n\nIP: ${ip}\nTime: ${time} IST\n\nAgar ye login tumne nahi kiya, to password turant badlo aur ye OTP kisi ko mat do.`;
+  const result = await telegramAPI('sendMessage', { chat_id: ADMIN_TELEGRAM_CHAT_ID, text }, ADMIN_OTP_BOT_TOKEN);
+  return !!(result && result.ok);
 }
 async function sendInvoice(chatId, order) {
   return telegramAPI('sendInvoice', {
@@ -413,8 +450,54 @@ const server = http.createServer(async (req, res) => {
         await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
         return sendJSON(res, 401, { error: 'Galat password hai.' });
       }
+      if (OTP_REQUIRED) {
+        // Password sahi hai, lekin session abhi nahi — pehle Telegram OTP verify hoga
+        const { challengeId, otp } = createOtpChallenge();
+        const sent = await sendAdminOtp(otp, ip);
+        if (!sent) {
+          // Fail-closed: OTP nahi gaya to login band, session bilkul nahi milega
+          otpChallenges.delete(sha256(challengeId).toString('hex'));
+          audit('admin_otp_send_failed', { ip });
+          return sendJSON(res, 503, { error: 'OTP Telegram par nahi bhej paya, isliye login band hai. Thodi der baad dobara try karo.' });
+        }
+        audit('admin_otp_sent', { ip });
+        return sendJSON(res, 200, { ok: true, otpRequired: true, challengeId, expiresInSeconds: OTP_TTL_MS / 1000 });
+      }
       const { token, csrf } = createSession();
       audit('admin_login_ok', { ip });
+      return sendJSON(res, 200, { ok: true, otpRequired: false, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
+    }
+
+    if (p === '/api/admin/login/otp' && req.method === 'POST') {
+      if (!rateLimit(`otp:${ip}`, 10, 15 * 60 * 1000)) {
+        audit('admin_otp_rate_limited', { ip });
+        return sendJSON(res, 429, { error: 'Bahut baar OTP try kiya. 15 minute baad dobara login karo.' });
+      }
+      const body = await readBody(req);
+      const challengeId = typeof body.challengeId === 'string' ? body.challengeId : '';
+      const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
+      const key = /^[a-f0-9]{64}$/.test(challengeId) ? sha256(challengeId).toString('hex') : '';
+      const challenge = key ? otpChallenges.get(key) : null;
+      if (!challenge || challenge.expires < Date.now()) {
+        if (key) otpChallenges.delete(key);
+        audit('admin_otp_expired_or_missing', { ip });
+        return sendJSON(res, 401, { error: 'OTP expire ho gaya hai ya galat hai. Dobara password daal kar login karo.', challengeExpired: true });
+      }
+      const valid = /^\d{6}$/.test(otp) &&
+        crypto.timingSafeEqual(Buffer.from(otpHash(challengeId, otp), 'hex'), Buffer.from(challenge.otpHash, 'hex'));
+      if (!valid) {
+        challenge.attempts += 1;
+        audit('admin_otp_failed', { ip, attempts: challenge.attempts });
+        await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
+        if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
+          otpChallenges.delete(key);
+          return sendJSON(res, 401, { error: 'Bahut baar galat OTP dala, ye OTP band ho gaya. Dobara password daal kar login karo.', challengeExpired: true });
+        }
+        return sendJSON(res, 401, { error: `Galat OTP hai. ${OTP_MAX_ATTEMPTS - challenge.attempts} try aur bachi hain.` });
+      }
+      otpChallenges.delete(key); // OTP ek hi baar chalega
+      const { token, csrf } = createSession();
+      audit('admin_login_ok', { ip, via: 'otp' });
       return sendJSON(res, 200, { ok: true, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
     }
 
@@ -527,5 +610,6 @@ server.requestTimeout = 30000;
 server.listen(PORT, () => {
   console.log(`OTT MARKET store chal raha hai: http://localhost:${PORT}`);
   console.log(`Telegram payment: ${PAYMENT_ENABLED ? 'ON (@' + TELEGRAM_BOT_USERNAME + ')' : 'OFF (env vars set karne par on hoga)'}`);
+  console.log(`Admin login OTP: ${OTP_REQUIRED ? 'ON (Telegram par OTP jayega)' : 'OFF (sirf password chalega)'}`);
   setupWebhook().catch(() => {});
 });

@@ -1,5 +1,6 @@
 let csrfToken = '';
 let productsCache = [];
+let otpChallengeId = '';
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -26,6 +27,24 @@ async function checkSession() {
   } catch { /* login box dikhta rahega */ }
 }
 
+function showOtpForm(challengeId) {
+  otpChallengeId = challengeId;
+  document.getElementById('loginForm').classList.add('hidden');
+  document.getElementById('otpForm').classList.remove('hidden');
+  const msg = document.getElementById('otpMsg');
+  msg.textContent = '📲 Password sahi hai. Telegram par 6-digit OTP bheja gaya hai — 5 minute ke andar yahan dalo.';
+  msg.classList.remove('hidden');
+  document.getElementById('otp').value = '';
+  document.getElementById('otp').focus();
+}
+function showPasswordForm() {
+  otpChallengeId = '';
+  document.getElementById('otpForm').classList.add('hidden');
+  document.getElementById('otpMsg').classList.add('hidden');
+  document.getElementById('loginForm').classList.remove('hidden');
+  document.getElementById('password').focus();
+}
+
 document.getElementById('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const errorEl = document.getElementById('loginError');
@@ -38,12 +57,46 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Login fail ho gaya.');
-    csrfToken = data.csrfToken;
     document.getElementById('password').value = '';
+    if (data.otpRequired) {
+      showOtpForm(data.challengeId);
+      return;
+    }
+    csrfToken = data.csrfToken;
     showPanel();
   } catch (err) {
     errorEl.textContent = err.message;
   }
+});
+
+document.getElementById('otpForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errorEl = document.getElementById('loginError');
+  errorEl.textContent = '';
+  try {
+    const res = await fetch('/api/admin/login/otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: otpChallengeId, otp: document.getElementById('otp').value.trim() })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      // OTP expire/band ho gaya to wapas password wale form par le jao
+      if (data.challengeExpired) showPasswordForm();
+      throw new Error(data.error || 'OTP verify nahi hua. Dobara try karo.');
+    }
+    csrfToken = data.csrfToken;
+    otpChallengeId = '';
+    document.getElementById('otp').value = '';
+    showPanel();
+  } catch (err) {
+    errorEl.textContent = err.message;
+  }
+});
+
+document.getElementById('otpBackBtn').addEventListener('click', () => {
+  document.getElementById('loginError').textContent = '';
+  showPasswordForm();
 });
 
 document.getElementById('logoutBtn').addEventListener('click', async () => {
