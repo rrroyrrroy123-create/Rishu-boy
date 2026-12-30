@@ -115,13 +115,15 @@ def api(method, params=None, timeout=60):
             return {"ok": False, "error_code": e.code, "description": str(e)}
 
 
-def send_message(chat_id, text, parse_mode=None, sleep=time.sleep):
+def send_message(chat_id, text, parse_mode=None, sleep=time.sleep, buttons=None):
     """Ek chat ko message bhejo.
     Return: "ok" / "blocked" (403) / "error".
     429 aaye to retry_after wait karke ek baar retry."""
     params = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if parse_mode:
         params["parse_mode"] = parse_mode
+    if buttons:
+        params["reply_markup"] = {"inline_keyboard": buttons}
     for attempt in (1, 2):
         try:
             r = api("sendMessage", params)
@@ -173,10 +175,18 @@ WELCOME = ("🗞️ *RISHU NEWS mein swagat hai!* 👑\n"
            "🔥 OTT offers (Netflix, Prime, Hotstar...)\n"
            "🇮🇳 India ki taaza khabar\n"
            "🌍 Duniya bhar ki khabar\n\n"
-           "Har nayi khabar seedha yahin aayegi.\n"
+           "Har nayi khabar seedha yahin aayegi.\n\n"
+           "👇 Hamare saath judiye, sabse saste OTT plans ke liye:\n"
            "Band karne ke liye /stop bhejein.\n\n"
            "━━━━━━━━━━━━━━━\n"
            "👑 *RISHU NEWS* 👑")
+
+
+JOIN_BUTTONS = [
+    [{"text": "🛒 OTT MARKET Channel Join Karo", "url": "https://t.me/rishudark"}],
+    [{"text": "🌐 OTT Store — Saste Plans Dekho", "url": "https://ott-market-store.onrender.com"}],
+    [{"text": "✈️ Order Bot", "url": "https://t.me/Ottmarketorderbot"}],
+]
 
 
 def handle_message(msg):
@@ -185,7 +195,7 @@ def handle_message(msg):
     cmd = text.split()[0].split("@")[0].lower() if text else ""
     if cmd == "/start":
         add_subscriber(chat_id)
-        send_message(chat_id, WELCOME, parse_mode="Markdown")
+        send_message(chat_id, WELCOME, parse_mode="Markdown", buttons=JOIN_BUTTONS)
     elif cmd == "/stop":
         if chat_id == OWNER_ID:
             send_message(chat_id, "👑 Aap RISHU NEWS ke owner hain, isliye aapko news hamesha aati rahegi.")
