@@ -1,9 +1,9 @@
 providers = ["python"]
 
-# ffmpeg = merge/MP3, nodejs_22 = YouTube JS challenge + bgutil PO token
+# ffmpeg = merge/MP3, nodejs_24 = YouTube JS challenge + bgutil PO token
 # server, git = bgutil repo clone (runtime par)
 [phases.setup]
-nixPkgs = ["...", "ffmpeg", "nodejs_22", "git"]
+nixPkgs = ["...", "ffmpeg", "nodejs_24", "git"]
 
 [start]
 cmd = "python bot.py"
