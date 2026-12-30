@@ -1,0 +1,13 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stream Admin</title><style>body{font-family:system-ui;background:#0b0f17;color:#fff;max-width:800px;margin:auto;padding:20px}input,button{padding:10px;margin:4px;border-radius:8px;border:1px solid #374151;background:#111827;color:#fff}button{cursor:pointer;background:#2563eb}.row{display:flex;flex-wrap:wrap;gap:4px;background:#111827;padding:10px;border-radius:12px;margin:8px 0}pre{background:#000;padding:14px;overflow:auto;border-radius:12px}</style></head><body><h2>Stream Admin</h2><input id="base" placeholder="https://mydomain.pages.dev" style="width:100%"><div id="rows"></div><button onclick="add()">+ Add stream</button><button onclick="download()">Download streams.json</button><h3>Preview</h3><pre id="out"></pre><script>
+let data={hd1:{title:"HD Stream 1",url:"https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",poster:""}};
+try{data=JSON.parse(localStorage.getItem("streams"))||data}catch(e){}
+function render(){rows.innerHTML="";Object.entries(data).forEach(([id,s])=>{const r=document.createElement("div");r.className="row";
+r.innerHTML=`<input value="${id}" data-k="id"><input value="${s.title||""}" placeholder="Title" data-k="title"><input value="${s.url||""}" placeholder="m3u8 URL" data-k="url" style="flex:1"><button>Copy link</button><button>Delete</button>`;
+const inp=r.querySelectorAll("input"),btn=r.querySelectorAll("button");
+inp.forEach(i=>i.oninput=()=>{const v=[...inp].map(x=>x.value);delete data[id];data[v[0]]={title:v[1],url:v[2],poster:""};save(false)});
+btn[0].onclick=()=>navigator.clipboard.writeText((base.value||location.origin)+"/?id="+inp[0].value).then(()=>btn[0].textContent="Copied!");
+btn[1].onclick=()=>{delete data[id];save()};rows.append(r)});out.textContent=JSON.stringify(data,null,2)}
+function save(r=true){localStorage.setItem("streams",JSON.stringify(data));out.textContent=JSON.stringify(data,null,2);if(r)render()}
+function add(){data["stream"+Date.now()%10000]={title:"New Stream",url:"",poster:""};save()}
+function download(){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));a.download="streams.json";a.click()}
+render();</script></body></html>
