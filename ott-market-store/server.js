@@ -629,6 +629,114 @@ function parseAckIds(body) {
   return ids;
 }
 
+// ---------- Admin product/order logic (panel + Telegram admin bot dono yahi use karte hain) ----------
+// Product save: naya jodo ya purana badlo. Validation admin panel wali hi hai.
+// Wapas { product } ya { error } milta hai, response bhejna caller ka kaam hai.
+function saveProduct(body) {
+  const id = cleanText(body.id, 40).toLowerCase().replace(/[^a-z0-9-]/g, '') || crypto.randomBytes(4).toString('hex');
+  const i = db.products.findIndex((x) => x.id === id);
+  const existing = i >= 0 ? db.products[i] : null;
+  const stockGiven = body.stock !== '' && body.stock !== undefined && body.stock !== null;
+  const product = {
+    id,
+    name: cleanText(body.name, 80),
+    plan: cleanText(body.plan, 40),
+    price: Math.round(Number(body.price)),
+    mrp: Math.round(Number(body.mrp)) || 0,
+    category: CATEGORIES.includes(body.category) ? body.category : 'Other',
+    badge: cleanText(body.badge, 10).replace(/[^A-Za-z0-9 ]/g, ''),
+    color: /^#[0-9a-fA-F]{6}$/.test(body.color || '') ? body.color : (existing && existing.color) || '#7d2ae8',
+    // Edit par letter khali chhodo to purana letter hi rahe —
+    // pehle ChatGPT ka "AI" edit karte hi "C" ban jata tha
+    letter: cleanText(body.letter, 2).replace(/[^A-Za-z0-9]/g, '') ||
+      (existing && existing.letter) || cleanText(body.name, 1).toUpperCase() || 'O',
+    desc: cleanText(body.desc, 300),
+    logo: /^logos\/[a-z0-9-]+\.png$/.test(body.logo || '') ? body.logo : '',
+    // Edit par stock khali chhodne se product galti se out-of-stock
+    // nahi hona chahiye; naya product ho to stock 0 se shuru hoga
+    stock: stockGiven
+      ? Math.max(0, Math.min(100000, Math.round(Number(body.stock)) || 0))
+      : (existing && Number.isFinite(existing.stock) ? existing.stock : 0)
+  };
+  if (!product.name || !(product.price >= 1 && product.price <= 100000) || product.mrp < 0 || product.mrp > 1000000) {
+    return { error: 'Naam aur sahi price zaroori hai.' };
+  }
+  if (product.mrp && product.mrp < product.price) {
+    return { error: 'MRP price se kam nahi ho sakta. MRP sahi dalo ya khali chhodo.' };
+  }
+  if (existing && !product.logo) product.logo = existing.logo || '';
+  if (i >= 0) db.products[i] = product; else db.products.push(product);
+  saveDB();
+  return { product, created: i < 0 };
+}
+
+function deleteProduct(id) {
+  const i = db.products.findIndex((x) => x.id === id);
+  if (i < 0) return null;
+  const [removed] = db.products.splice(i, 1);
+  saveDB();
+  return removed;
+}
+
+// Order status badlo, stock ka hisaab saath mein:
+// - Cancel karne par stock wapas milta hai (ek hi baar, stockRestored flag se)
+// - Cancel ke baad phir chalu karne par stock dobara ghatta hai; stock kam ho
+//   to status badalne se roko, pehle stock badhana padega
+// Wapas { previousStatus } ya { error } milta hai.
+function changeOrderStatus(order, newStatus) {
+  const previousStatus = order.status;
+  const wasCancelled = previousStatus === 'Cancelled';
+  if (wasCancelled && newStatus !== 'Cancelled' && order.stockRestored) {
+    for (const item of order.items) {
+      const product = db.products.find((x) => x.id === item.id);
+      if (product && (product.stock || 0) < item.qty) {
+        return { error: `${product.name} ka stock kam hai (${product.stock || 0} bacha hai). Pehle stock badhao, phir order chalu karo.` };
+      }
+    }
+    for (const item of order.items) {
+      const product = db.products.find((x) => x.id === item.id);
+      if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
+    }
+    order.stockRestored = false;
+  }
+  order.status = newStatus;
+  if (newStatus === 'Cancelled' && !wasCancelled && !order.stockRestored) {
+    for (const item of order.items) {
+      const product = db.products.find((x) => x.id === item.id);
+      if (product) product.stock = (product.stock || 0) + item.qty;
+    }
+    order.stockRestored = true;
+  }
+  saveDB();
+  return { previousStatus };
+}
+
+// Telegram admin bot (relay) ko sirf kaam ke field bhejo, poora db nahi
+function relayProductSummary(p) {
+  return { id: p.id, name: p.name, plan: p.plan || '', price: p.price, mrp: p.mrp || 0, category: p.category || 'Other', stock: Number.isFinite(p.stock) ? p.stock : 0 };
+}
+function relayOrderSummary(o) {
+  return {
+    id: o.id, name: o.name, contact: o.contact,
+    items: (o.items || []).map((i) => ({ id: i.id, name: i.name, plan: i.plan || '', price: i.price, qty: i.qty })),
+    total: o.total, status: o.status, payment: o.payment || '',
+    paymentStatus: o.paymentStatus || 'unpaid', createdAt: o.createdAt || null
+  };
+}
+// IST (Asia/Kolkata) ke hisaab se din ki pehchan, "aaj ke orders" ke liye
+function istDayKey(date) {
+  const d = new Date(date);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // YYYY-MM-DD
+}
+function isPaidOrder(o) {
+  // Payment mil chuka mana jayega agar status Paid/Confirmed/Delivered hai
+  // (bot/panel se Paid mark hua) ya Telegram payment sach mein aa chuka hai.
+  // Cancelled kabhi kamai mein nahi gina jayega.
+  return o.status !== 'Cancelled' &&
+    (o.paymentStatus === 'paid' || ['Paid', 'Confirmed', 'Delivered'].includes(o.status));
+}
+
 // ---------- Server ----------
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
@@ -838,6 +946,165 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, { ok: true, acked });
     }
 
+    // ---------- Telegram admin bot (relay) ----------
+    // Poller ke paas admin password nahi hai, sirf relay secret hai. Isi secret
+    // (timing-safe check) + rate limit se ye endpoints khulte hain. Poller khud
+    // sirf Roy ke chat id ke command chalata hai, isliye dohari suraksha hai.
+    // Audit log mein secret/contact kabhi nahi likha jata.
+    if (p.startsWith('/api/admin/relay/')) {
+      if (!rateLimit(`admin-relay:${ip}`, 60, 60 * 1000)) {
+        audit('admin_relay_rate_limited', { ip });
+        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+      }
+      if (!relaySecretOk(req)) {
+        audit('admin_relay_rejected', { ip });
+        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+      }
+
+      if (p === '/api/admin/relay/overview' && req.method === 'GET') {
+        const today = istDayKey(Date.now());
+        const todayOrders = db.orders.filter((o) => istDayKey(o.createdAt) === today);
+        const paidOrders = db.orders.filter(isPaidOrder);
+        const lowStock = db.products
+          .filter((prod) => (Number.isFinite(prod.stock) ? prod.stock : 0) <= 3)
+          .sort((a, b) => (a.stock || 0) - (b.stock || 0))
+          .map(relayProductSummary);
+        return sendJSON(res, 200, {
+          ok: true,
+          today: {
+            orders: todayOrders.length,
+            paidOrders: todayOrders.filter(isPaidOrder).length,
+            paidTotal: todayOrders.filter(isPaidOrder).reduce((sum, o) => sum + (o.total || 0), 0),
+            total: todayOrders.filter((o) => o.status !== 'Cancelled').reduce((sum, o) => sum + (o.total || 0), 0)
+          },
+          totalOrders: db.orders.length,
+          pendingCount: db.orders.filter((o) => o.status === 'Pending').length,
+          paidCount: paidOrders.length,
+          paidTotal: paidOrders.reduce((sum, o) => sum + (o.total || 0), 0),
+          cancelledCount: db.orders.filter((o) => o.status === 'Cancelled').length,
+          deliveredCount: db.orders.filter((o) => o.status === 'Delivered').length,
+          lowStock,
+          outOfStock: lowStock.filter((prod) => prod.stock <= 0)
+        });
+      }
+
+      if (p === '/api/admin/relay/orders' && req.method === 'GET') {
+        const rawLimit = parseInt(url.searchParams.get('limit'), 10);
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, rawLimit)) : 10;
+        return sendJSON(res, 200, { ok: true, orders: db.orders.slice(0, limit).map(relayOrderSummary) });
+      }
+
+      if (p === '/api/admin/relay/products' && req.method === 'GET') {
+        return sendJSON(res, 200, { ok: true, products: db.products.map(relayProductSummary) });
+      }
+
+      // Product ke kuch field badlo: { id, price?, stock?, mrp?, name?, plan?, category? }
+      // Validation admin panel wali hi hai (saveProduct reuse hota hai), bas
+      // price/stock/mrp yahan pakke integer hone chahiye, aadha number nahi chalega.
+      if (p === '/api/admin/relay/product' && req.method === 'POST') {
+        const body = await readBody(req);
+        const id = cleanText(body.id, 40);
+        const existing = db.products.find((x) => x.id === id);
+        if (!existing) return sendJSON(res, 404, { error: 'Product nahi mila.' });
+        const fields = ['price', 'stock', 'mrp', 'name', 'plan', 'category']
+          .filter((f) => body[f] !== undefined && body[f] !== null);
+        if (!fields.length) return sendJSON(res, 400, { error: 'Badalne ke liye kuch diya hi nahi.' });
+        for (const f of ['price', 'stock', 'mrp']) {
+          if (fields.includes(f) && !Number.isInteger(body[f])) {
+            return sendJSON(res, 400, { error: `${f} poora number hona chahiye.` });
+          }
+        }
+        if (fields.includes('price') && !(body.price >= 1 && body.price <= 100000)) {
+          return sendJSON(res, 400, { error: 'Price ₹1 se ₹100000 ke beech hona chahiye.' });
+        }
+        if (fields.includes('stock') && !(body.stock >= 0 && body.stock <= 100000)) {
+          return sendJSON(res, 400, { error: 'Stock 0 ya usse zyada hona chahiye.' });
+        }
+        if (fields.includes('mrp') && !(body.mrp >= 0 && body.mrp <= 1000000)) {
+          return sendJSON(res, 400, { error: 'MRP sahi dalo.' });
+        }
+        if (fields.includes('category') && !CATEGORIES.includes(body.category)) {
+          return sendJSON(res, 400, { error: `Category inme se ek honi chahiye: ${CATEGORIES.join(', ')}.` });
+        }
+        const previous = relayProductSummary(existing);
+        const result = saveProduct({
+          ...existing,
+          ...(fields.includes('name') ? { name: body.name } : {}),
+          ...(fields.includes('plan') ? { plan: body.plan } : {}),
+          ...(fields.includes('price') ? { price: body.price } : {}),
+          ...(fields.includes('mrp') ? { mrp: body.mrp } : {}),
+          ...(fields.includes('category') ? { category: body.category } : {}),
+          ...(fields.includes('stock') ? { stock: body.stock } : {})
+        });
+        if (result.error) return sendJSON(res, 400, { error: result.error });
+        audit('admin_relay_product_updated', { id: result.product.id, fields });
+        return sendJSON(res, 200, { ok: true, previous, product: relayProductSummary(result.product) });
+      }
+
+      // Naya product jodo: { name, plan, price, mrp, category, stock }
+      // Id naam se banti hai aur unique rehti hai; logo khali rahega,
+      // website par letter wala icon chalega (admin panel se logo baad mein lag sakta hai).
+      if (p === '/api/admin/relay/product-create' && req.method === 'POST') {
+        const body = await readBody(req);
+        const name = cleanText(body.name, 80);
+        if (!name) return sendJSON(res, 400, { error: 'Product ka naam zaroori hai.' });
+        if (!Number.isInteger(body.price) || !(body.price >= 1 && body.price <= 100000)) {
+          return sendJSON(res, 400, { error: 'Price ₹1 se ₹100000 ke beech ka poora number hona chahiye.' });
+        }
+        const mrp = body.mrp === undefined || body.mrp === null ? 0 : body.mrp;
+        const stock = body.stock === undefined || body.stock === null ? 0 : body.stock;
+        if (!Number.isInteger(mrp) || mrp < 0 || mrp > 1000000) {
+          return sendJSON(res, 400, { error: 'MRP sahi dalo.' });
+        }
+        if (!Number.isInteger(stock) || stock < 0 || stock > 100000) {
+          return sendJSON(res, 400, { error: 'Stock 0 ya usse zyada ka poora number hona chahiye.' });
+        }
+        const category = body.category === undefined || body.category === null || body.category === ''
+          ? 'Other' : body.category;
+        if (!CATEGORIES.includes(category)) {
+          return sendJSON(res, 400, { error: `Category inme se ek honi chahiye: ${CATEGORIES.join(', ')}.` });
+        }
+        let baseId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'product';
+        let id = baseId;
+        for (let n = 2; db.products.some((x) => x.id === id); n++) id = `${baseId}-${n}`;
+        const result = saveProduct({
+          id, name, plan: cleanText(body.plan, 40), price: body.price, mrp,
+          category, stock, badge: '', color: '#7d2ae8', letter: '', desc: '', logo: ''
+        });
+        if (result.error) return sendJSON(res, 400, { error: result.error });
+        audit('admin_relay_product_created', { id: result.product.id });
+        return sendJSON(res, 201, { ok: true, product: relayProductSummary(result.product) });
+      }
+
+      // Product hatao: { id } — confirmation bot pehle Roy se maangta hai
+      if (p === '/api/admin/relay/product-delete' && req.method === 'POST') {
+        const body = await readBody(req);
+        const id = cleanText(body.id, 40);
+        const removed = deleteProduct(id);
+        if (!removed) return sendJSON(res, 404, { error: 'Product nahi mila.' });
+        audit('admin_relay_product_deleted', { id });
+        return sendJSON(res, 200, { ok: true, product: relayProductSummary(removed) });
+      }
+
+      // Order status badlo: { orderId, status } — wahi allowlist + stock logic
+      // jo admin panel use karta hai (changeOrderStatus reuse).
+      if (p === '/api/admin/relay/order-status' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!ORDER_STATUSES.includes(body.status)) return sendJSON(res, 400, { error: 'Galat status.' });
+        const orderId = cleanText(body.orderId, 40).toUpperCase();
+        const order = db.orders.find((x) => x.id.toUpperCase() === orderId);
+        if (!order) return sendJSON(res, 404, { error: 'Order nahi mila.' });
+        const result = changeOrderStatus(order, body.status);
+        if (result.error) return sendJSON(res, 400, { error: result.error });
+        audit('admin_relay_order_status', { orderId: order.id, status: order.status });
+        return sendJSON(res, 200, {
+          ok: true, previousStatus: result.previousStatus, order: relayOrderSummary(order)
+        });
+      }
+
+      return sendJSON(res, 404, { error: 'Not found' });
+    }
+
     if (p === '/api/admin/login' && req.method === 'POST') {
       // Limit sirf galat password par gino — sahi login baar-baar karne par
       // admin khud lock ho jata tha
@@ -933,50 +1200,16 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/admin/products' && req.method === 'POST') {
         const body = await readBody(req);
-        const id = cleanText(body.id, 40).toLowerCase().replace(/[^a-z0-9-]/g, '') || crypto.randomBytes(4).toString('hex');
-        const i = db.products.findIndex((x) => x.id === id);
-        const existing = i >= 0 ? db.products[i] : null;
-        const stockGiven = body.stock !== '' && body.stock !== undefined && body.stock !== null;
-        const product = {
-          id,
-          name: cleanText(body.name, 80),
-          plan: cleanText(body.plan, 40),
-          price: Math.round(Number(body.price)),
-          mrp: Math.round(Number(body.mrp)) || 0,
-          category: CATEGORIES.includes(body.category) ? body.category : 'Other',
-          badge: cleanText(body.badge, 10).replace(/[^A-Za-z0-9 ]/g, ''),
-          color: /^#[0-9a-fA-F]{6}$/.test(body.color || '') ? body.color : (existing && existing.color) || '#7d2ae8',
-          // Edit par letter khali chhodo to purana letter hi rahe —
-          // pehle ChatGPT ka "AI" edit karte hi "C" ban jata tha
-          letter: cleanText(body.letter, 2).replace(/[^A-Za-z0-9]/g, '') ||
-            (existing && existing.letter) || cleanText(body.name, 1).toUpperCase() || 'O',
-          desc: cleanText(body.desc, 300),
-          logo: /^logos\/[a-z0-9-]+\.png$/.test(body.logo || '') ? body.logo : '',
-          // Edit par stock khali chhodne se product galti se out-of-stock
-          // nahi hona chahiye; naya product ho to stock 0 se shuru hoga
-          stock: stockGiven
-            ? Math.max(0, Math.min(100000, Math.round(Number(body.stock)) || 0))
-            : (existing && Number.isFinite(existing.stock) ? existing.stock : 0)
-        };
-        if (!product.name || !(product.price >= 1 && product.price <= 100000) || product.mrp < 0 || product.mrp > 1000000) {
-          return sendJSON(res, 400, { error: 'Naam aur sahi price zaroori hai.' });
-        }
-        if (product.mrp && product.mrp < product.price) {
-          return sendJSON(res, 400, { error: 'MRP price se kam nahi ho sakta. MRP sahi dalo ya khali chhodo.' });
-        }
-        if (existing && !product.logo) product.logo = existing.logo || '';
-        if (i >= 0) db.products[i] = product; else db.products.push(product);
-        saveDB();
-        audit('admin_product_saved', { id: product.id });
-        return sendJSON(res, 200, { product });
+        const result = saveProduct(body);
+        if (result.error) return sendJSON(res, 400, { error: result.error });
+        audit('admin_product_saved', { id: result.product.id });
+        return sendJSON(res, 200, { product: result.product });
       }
       const delMatch = p.match(/^\/api\/admin\/products\/([A-Za-z0-9-]+)$/);
       if (delMatch && req.method === 'DELETE') {
-        if (!db.products.some((x) => x.id === delMatch[1])) {
+        if (!deleteProduct(delMatch[1])) {
           return sendJSON(res, 404, { error: 'Product nahi mila. Page refresh karo.' });
         }
-        db.products = db.products.filter((x) => x.id !== delMatch[1]);
-        saveDB();
         audit('admin_product_deleted', { id: delMatch[1] });
         return sendJSON(res, 200, { ok: true });
       }
@@ -986,32 +1219,8 @@ const server = http.createServer(async (req, res) => {
         if (!ORDER_STATUSES.includes(body.status)) return sendJSON(res, 400, { error: 'Galat status.' });
         const order = db.orders.find((x) => x.id === statusMatch[1]);
         if (!order) return sendJSON(res, 404, { error: 'Order nahi mila.' });
-        const wasCancelled = order.status === 'Cancelled';
-        if (wasCancelled && body.status !== 'Cancelled' && order.stockRestored) {
-          // Cancel ke baad order phir chalu kar rahe ho to stock dobara
-          // ghataana padega, warna wahi plan dusre ko bhi bik jayega.
-          // Stock kam ho to status badalne se roko, pehle stock badhao.
-          for (const item of order.items) {
-            const product = db.products.find((x) => x.id === item.id);
-            if (product && (product.stock || 0) < item.qty) {
-              return sendJSON(res, 400, { error: `${product.name} ka stock kam hai (${product.stock || 0} bacha hai). Pehle stock badhao, phir order chalu karo.` });
-            }
-          }
-          for (const item of order.items) {
-            const product = db.products.find((x) => x.id === item.id);
-            if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
-          }
-          order.stockRestored = false;
-        }
-        order.status = body.status;
-        if (body.status === 'Cancelled' && !wasCancelled && !order.stockRestored) {
-          for (const item of order.items) {
-            const product = db.products.find((x) => x.id === item.id);
-            if (product) product.stock = (product.stock || 0) + item.qty;
-          }
-          order.stockRestored = true;
-        }
-        saveDB();
+        const result = changeOrderStatus(order, body.status);
+        if (result.error) return sendJSON(res, 400, { error: result.error });
         audit('admin_order_status', { orderId: order.id, status: order.status });
         return sendJSON(res, 200, { order });
       }
