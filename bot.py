@@ -65,6 +65,7 @@ def news_loop():
                     lines.append(f"\n*{i}. {head or t}*")
                     if src: lines.append(f"_{src}_")
                     if d and d.lower() not in t.lower(): lines.append(d[:300])
+                lines += ["\n━━━━━━━━━━━━━━━","👑 *RISHU NEWS* 👑","_@Rishuboylofy_"]
                 text = "\n".join(lines)
                 api("sendMessage", {"chat_id": OWNER_ID, "text": text, "parse_mode": "Markdown", "disable_web_page_preview": True})
         except Exception as e:
