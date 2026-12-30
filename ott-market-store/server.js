@@ -214,8 +214,11 @@ function sessionCookie(req, token, maxAgeSeconds) {
 // Admin login OTP challenges: verification ke liye server par OTP ka sirf HMAC hash rehta hai
 const otpChallenges = new Map(); // sha256(challengeId) -> { otpHash, expires, attempts }
 // Relay mode mein poller ko bhejne ke liye OTP plaintext sirf memory mein rehta hai
-// (kabhi disk/db/log mein nahi), expiry ya challenge khatm hote hi delete ho jata hai
-const pendingOtpRelays = new Map(); // sha256(challengeId) -> { challengeId, otp, ip, createdAt, expires, sent }
+// (kabhi disk/db/log mein nahi), expiry ya challenge khatm hote hi delete ho jata hai.
+// Fetch par entry delete NAHI hoti: poller OTP bhej kar ack kare tabhi plaintext
+// saaf hota hai. Response raste mein toot jaye (IncompleteRead) to OTP kho nahi
+// jayega, agli poll mein dobara milega; duplicate message poller dedupe se rokta hai.
+const pendingOtpRelays = new Map(); // sha256(challengeId) -> { challengeId, otp, ip, createdAt, expires, fetchedAt, attempts }
 const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 function otpHash(challengeId, otp) {
@@ -246,7 +249,8 @@ function createOtpChallenge(ip) {
       ip: ip || 'unknown',
       createdAt: new Date(now).toISOString(),
       expires,
-      sent: false
+      fetchedAt: null,
+      attempts: 0
     });
   }
   return { challengeId, otp };
@@ -383,7 +387,10 @@ function verifyPayload(payload) {
 // Secure Vault mein hai) to notification yahan memory mein rehti hai aur bahari
 // poller secret se lekar Roy ke DM mein bhejta hai — channel par kabhi nahi.
 // Queue bounded hai: 100 se zyada ho to sabse purani gir jayegi, nayi nahi.
-const pendingNotifications = []; // { id, text, time, orderId?, contact? }
+// Fetch par entry queue se NAHI hatti: poller bill bhej kar ack kare tabhi
+// hatti hai. Response raste mein toot jaye (IncompleteRead) to bill kho nahi
+// jayega, agli poll mein dobara milega; duplicate bill poller dedupe se rokta hai.
+const pendingNotifications = []; // { id, text, time, orderId?, contact?, fetchedAt, attempts }
 const NOTIFY_QUEUE_MAX = 100;
 const NOTIFY_DIRECT = !!(ADMIN_TELEGRAM_CHAT_ID && (TELEGRAM_BOT_TOKEN || ADMIN_OTP_BOT_TOKEN));
 const NOTIFY_RELAY = !NOTIFY_DIRECT && !!ADMIN_OTP_RELAY_SECRET;
@@ -406,6 +413,8 @@ async function notifyAdmin(text, meta = {}) {
       id: crypto.randomBytes(8).toString('hex'),
       text,
       time: new Date().toISOString(),
+      fetchedAt: null,
+      attempts: 0,
       ...(meta.orderId ? { orderId: String(meta.orderId) } : {}),
       ...(meta.contact ? { contact: String(meta.contact) } : {})
     });
@@ -602,6 +611,24 @@ async function handleTelegramWebhook(req, res) {
   return sendJSON(res, 200, { ok: true });
 }
 
+// Relay poller ki pehchan: sahi secret timing-safe compare se (safeEqual
+// dono taraf hash karke timingSafeEqual chalata hai)
+function relaySecretOk(req) {
+  const relaySecret = req.headers['x-otp-relay-secret'] || '';
+  return !!ADMIN_OTP_RELAY_SECRET && safeEqual(relaySecret, ADMIN_OTP_RELAY_SECRET);
+}
+// Ack body { ids: [...] } se saaf id list: sirf string, bounded count/length
+function parseAckIds(body) {
+  if (!body || !Array.isArray(body.ids)) return null;
+  if (body.ids.length > 200) return null;
+  const ids = [];
+  for (const id of body.ids) {
+    if (typeof id !== 'string' || !id || id.length > 128) return null;
+    ids.push(id);
+  }
+  return ids;
+}
+
 // ---------- Server ----------
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 
@@ -703,15 +730,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---------- Admin ----------
-    // Relay poller ke liye: pending OTP sirf sahi relay secret par, aur sirf ek baar milta hai
+    // Relay poller ke liye: pending OTP sirf sahi relay secret par milta hai.
+    // Fetch par entry delete NAHI hoti — poller OTP bhej kar ack kare tabhi
+    // plaintext saaf hota hai, warna response tootne par OTP kho jata tha.
+    // Ack na mile to expiry (5 min) tak OTP dobara milega; duplicate message
+    // poller challengeId dedupe se rokta hai.
     if (p === '/api/admin/otp/pending' && req.method === 'GET') {
-      // Poller har ~15 second mein aata hai (4/min), 60/min limit use block nahi karegi
+      // Poller har ~10 second mein aata hai (6/min), 60/min limit use block nahi karegi
       if (!rateLimit(`otp-relay:${ip}`, 60, 60 * 1000)) {
         audit('admin_otp_relay_rate_limited', { ip });
         return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
       }
-      const relaySecret = req.headers['x-otp-relay-secret'] || '';
-      if (!ADMIN_OTP_RELAY_SECRET || !safeEqual(relaySecret, ADMIN_OTP_RELAY_SECRET)) {
+      if (!relaySecretOk(req)) {
         audit('admin_otp_relay_rejected', { ip });
         return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
       }
@@ -719,37 +749,93 @@ const server = http.createServer(async (req, res) => {
       const pending = [];
       for (const [key, entry] of pendingOtpRelays) {
         if (entry.expires <= now) { pendingOtpRelays.delete(key); continue; }
-        if (entry.sent) continue;
-        entry.sent = true; // ek OTP pending mein sirf ek baar milega
+        entry.fetchedAt = new Date(now).toISOString();
+        entry.attempts += 1;
         pending.push({
           challengeId: entry.challengeId,
           otp: entry.otp,
           ip: entry.ip,
           createdAt: entry.createdAt,
-          expiresAt: new Date(entry.expires).toISOString()
+          expiresAt: new Date(entry.expires).toISOString(),
+          fetchedAt: entry.fetchedAt,
+          attempts: entry.attempts
         });
-        entry.otp = ''; // poller ko milte hi plaintext memory se bhi saaf
       }
       if (pending.length) audit('admin_otp_relay_served', { ip, count: pending.length });
       return sendJSON(res, 200, { ok: true, pending });
     }
 
-    // Relay poller ke liye: pending order notifications sirf sahi relay secret par,
-    // aur har notification sirf ek baar milti hai (fetch ke baad queue se hat jati hai)
+    // Relay poller OTP bhej de to ack: sirf plaintext relay copy saaf hoti hai,
+    // verification challenge (hash) waise hi rehta hai taaki login ho sake.
+    // Body: { ids: [challengeId, ...] }
+    if (p === '/api/admin/otp/ack' && req.method === 'POST') {
+      if (!rateLimit(`otp-relay:${ip}`, 60, 60 * 1000)) {
+        audit('admin_otp_relay_rate_limited', { ip });
+        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+      }
+      if (!relaySecretOk(req)) {
+        audit('admin_otp_relay_rejected', { ip });
+        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+      }
+      const ids = parseAckIds(await readBody(req));
+      if (!ids) return sendJSON(res, 400, { error: 'Galat data.' });
+      let acked = 0;
+      for (const challengeId of ids) {
+        if (!/^[a-f0-9]{64}$/.test(challengeId)) continue;
+        if (pendingOtpRelays.delete(sha256(challengeId).toString('hex'))) acked += 1;
+      }
+      if (acked) audit('admin_otp_relay_acked', { ip, count: acked });
+      return sendJSON(res, 200, { ok: true, acked });
+    }
+
+    // Relay poller ke liye: pending order notifications sirf sahi relay secret par.
+    // Fetch par queue khali NAHI hoti — poller bill bhej kar ack kare tabhi entry
+    // hatti hai, warna response tootne (IncompleteRead) par bill kho jata tha.
+    // Ack na mile to entry agli poll mein dobara milegi; duplicate bill poller
+    // notification id dedupe se rokta hai.
     if (p === '/api/admin/notify/pending' && req.method === 'GET') {
       // OTP relay jaisi hi rate limit — poller har ~10 second mein aata hai
       if (!rateLimit(`notify-relay:${ip}`, 60, 60 * 1000)) {
         audit('admin_notify_relay_rate_limited', { ip });
         return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
       }
-      const relaySecret = req.headers['x-otp-relay-secret'] || '';
-      if (!ADMIN_OTP_RELAY_SECRET || !safeEqual(relaySecret, ADMIN_OTP_RELAY_SECRET)) {
+      if (!relaySecretOk(req)) {
         audit('admin_notify_relay_rejected', { ip });
         return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
       }
-      const pending = pendingNotifications.splice(0, pendingNotifications.length);
+      const now = new Date().toISOString();
+      const pending = pendingNotifications.map((entry) => {
+        entry.fetchedAt = now;
+        entry.attempts += 1;
+        return { ...entry };
+      });
       if (pending.length) audit('admin_notify_relay_served', { ip, count: pending.length });
       return sendJSON(res, 200, { ok: true, pending });
+    }
+
+    // Relay poller bill bhej de to ack: ack ki gayi entries hi queue se hatti hain.
+    // Body: { ids: [notificationId, ...] }
+    if (p === '/api/admin/notify/ack' && req.method === 'POST') {
+      if (!rateLimit(`notify-relay:${ip}`, 60, 60 * 1000)) {
+        audit('admin_notify_relay_rate_limited', { ip });
+        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+      }
+      if (!relaySecretOk(req)) {
+        audit('admin_notify_relay_rejected', { ip });
+        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+      }
+      const ids = parseAckIds(await readBody(req));
+      if (!ids) return sendJSON(res, 400, { error: 'Galat data.' });
+      const idSet = new Set(ids);
+      let acked = 0;
+      for (let i = pendingNotifications.length - 1; i >= 0; i--) {
+        if (idSet.has(pendingNotifications[i].id)) {
+          pendingNotifications.splice(i, 1);
+          acked += 1;
+        }
+      }
+      if (acked) audit('admin_notify_relay_acked', { ip, count: acked });
+      return sendJSON(res, 200, { ok: true, acked });
     }
 
     if (p === '/api/admin/login' && req.method === 'POST') {
