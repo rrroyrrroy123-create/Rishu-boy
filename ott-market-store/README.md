@@ -17,7 +17,7 @@ Frontend + backend dono included hain, payment seedha Telegram se hota hai.
 
 - Admin password production mein kam se kam 16 character ka hona chahiye, warna admin panel band rahega. Sabse safe: `npm run hash-password` se hash banao aur Render mein `ADMIN_PASSWORD_HASH` set karo — asli password kahin save hi nahi hota
 - Login par rate limit: 5 galat try ke baad 15 minute lock, har galat try par delay
-- **Admin login OTP (Telegram)** — password sahi hone ke baad 6-digit OTP Telegram par aata hai, bina OTP session nahi milta. OTP server par sirf hash mein rehta hai, 5 minute mein expire, 5 galat try par band, ek OTP sirf ek baar chalta hai. OTP bhejna fail ho to login hi band (fail-closed)
+- **Admin login OTP (Telegram)** — password sahi hone ke baad 6-digit OTP Telegram par aata hai, bina OTP session nahi milta. Verification ke liye OTP server par sirf hash mein rehta hai, 5 minute mein expire, 5 galat try par band, ek OTP sirf ek baar chalta hai. Direct mode mein OTP bhejna fail ho to login hi band (fail-closed). Relay mode mein OTP plaintext sirf server memory mein rehta hai (disk/db/log mein kabhi nahi) aur poller ko sirf ek baar milta hai
 - Session cookie HttpOnly + SameSite=Strict + Secure, server par sirf token ka hash, 8 ghante mein expire
 - Har admin badlav par CSRF token check
 - XSS protection: saara user data escape hota hai, CSP header inline script band karta hai
@@ -59,10 +59,26 @@ Password ke baad OTP mangne ke liye Render ke environment variables mein ye set 
 
 Dhyaan do:
 
-- OTP tabhi required hoga jab bot token (upar dono mein se koi ek) **aur** `ADMIN_TELEGRAM_CHAT_ID` dono set hon. Ek bhi missing ho to purana sirf-password login chalega (local preview ke liye theek hai, live par dono set rakho).
+- Direct mode mein OTP tabhi required hoga jab bot token (upar dono mein se koi ek) **aur** `ADMIN_TELEGRAM_CHAT_ID` dono set hon. Dono mein se ek missing ho aur relay secret bhi na ho (neeche dekho), to purana sirf-password login chalega (local preview ke liye theek hai, live par OTP ka ek mode zaroor on rakho).
 - Agar payment bot ka token aur chat ID pehle se set hain, to OTP apne aap on ho jayega — alag se kuch karne ki zaroorat nahi.
 - Bot tumhe tabhi message bhej sakta hai jab tumne us bot ko Telegram par pehle `/start` kiya ho. OTP on karne se pehle bot ko ek baar `/start` zaroor karo, warna OTP nahi aayega aur login band rahega (503 error).
 - OTP message mein login ki IP aur time bhi aata hai — agar login tumne nahi kiya ho to password turant badlo.
+
+### Relay mode (bot token server par na ho tab)
+
+Jab OTP bot ka token Render/server par nahi rakhna hai (jaise token Muse ke Secure Vault mein hai), to server OTP khud nahi bhejta — ek bahari poller (Muse) pending OTP lekar bot se bhejta hai. Iske liye Render par sirf ye env var chahiye:
+
+- `ADMIN_OTP_RELAY_SECRET` — khud se banaya lamba random secret (kam se kam 32 character). Yehi secret poller ke paas bhi hona chahiye. Code/chat/GitHub mein kabhi mat dalo.
+
+Relay mode mein `ADMIN_TELEGRAM_CHAT_ID` ki zaroorat nahi hai. Kaam aise hota hai:
+
+1. Password sahi hote hi OTP challenge banta hai aur OTP server ki memory mein pending queue mein chala jata hai (5 minute expiry, wahi purane niyam: 5 galat try par band, ek OTP ek hi baar).
+2. Poller har ~15 second mein `GET /api/admin/otp/pending` par header `x-otp-relay-secret: <secret>` bhejta hai. Galat ya missing secret par `401` milta hai. Endpoint par rate limit 60 request/minute/IP hai, isliye 15-second wala poller block nahi hota.
+3. Jawab: `{ "ok": true, "pending": [ { "challengeId": "...", "otp": "123456", "ip": "...", "createdAt": "<ISO time>", "expiresAt": "<ISO time>" } ] }` — pending khali ho to `pending: []`.
+4. Ek OTP pending list mein **sirf ek baar** milta hai; milte hi server use sent mark karke plaintext memory se saaf kar deta hai. Isliye poller ko mila OTP turant Telegram par bhejna chahiye — dobara mangne par nahi milega, phir admin ko password dobara daal kar naya OTP banana padega.
+5. Poller band ho ya OTP 5 minute mein na pahunche, to OTP expire ho jata hai aur login nahi hota — password dobara daal kar naya OTP banao.
+
+Dhyaan do — **direct mode pehle chalta hai**: agar bot token (`ADMIN_OTP_BOT_TOKEN` ya `TELEGRAM_BOT_TOKEN`) aur `ADMIN_TELEGRAM_CHAT_ID` dono set hain, to server OTP khud bhejega aur relay pending list hamesha khali rahegi, chahe relay secret bhi set ho. Iska matlab: baad mein payment bot ka token + chat ID set karte hi mode apne aap direct ho jayega aur OTP payment bot se aane lagega, relay bot se nahi.
 
 ## Apne computer par chalao
 

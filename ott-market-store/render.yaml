@@ -29,3 +29,10 @@ services:
       # Order/payment ki notification kis Telegram chat par aaye (tumhari chat ID)
       - key: ADMIN_TELEGRAM_CHAT_ID
         sync: false
+      # Admin OTP relay mode: bot token server par na ho to ye lamba random secret
+      # set karo, bahari poller isi se pending OTP lekar Telegram par bhejega.
+      # Direct mode (bot token + ADMIN_TELEGRAM_CHAT_ID) set ho to wahi pehle chalega.
+      - key: ADMIN_OTP_BOT_TOKEN
+        sync: false
+      - key: ADMIN_OTP_RELAY_SECRET
+        sync: false

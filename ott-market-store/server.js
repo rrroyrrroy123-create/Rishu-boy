@@ -19,8 +19,13 @@ const TELEGRAM_WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || '';
 const ADMIN_TELEGRAM_CHAT_ID = process.env.ADMIN_TELEGRAM_CHAT_ID || '';
 // Admin login OTP: alag bot token de sakte ho, warna payment wala bot hi OTP bhejega
 const ADMIN_OTP_BOT_TOKEN = process.env.ADMIN_OTP_BOT_TOKEN || TELEGRAM_BOT_TOKEN;
-// Dono set hon tabhi OTP required hai; warna purana password-only login (local preview)
-const OTP_REQUIRED = !!(ADMIN_OTP_BOT_TOKEN && ADMIN_TELEGRAM_CHAT_ID);
+// Relay mode: bot token server par nahi hai, to bahari poller (Muse) secret se
+// pending OTP lekar khud Telegram par bhejta hai. Is mode mein chat ID nahi chahiye.
+const ADMIN_OTP_RELAY_SECRET = process.env.ADMIN_OTP_RELAY_SECRET || '';
+const OTP_DIRECT = !!(ADMIN_OTP_BOT_TOKEN && ADMIN_TELEGRAM_CHAT_ID);
+// Dono mode set hon to direct mode pehle chalega, relay queue khali rahegi
+const OTP_RELAY = !OTP_DIRECT && !!ADMIN_OTP_RELAY_SECRET;
+const OTP_REQUIRED = OTP_DIRECT || OTP_RELAY;
 const SIGNING_SECRET = process.env.SESSION_SECRET || TELEGRAM_WEBHOOK_SECRET || crypto.randomBytes(32).toString('hex');
 const PAYMENT_ENABLED = !!(TELEGRAM_BOT_TOKEN && TELEGRAM_BOT_USERNAME && TELEGRAM_PROVIDER_TOKEN && TELEGRAM_WEBHOOK_SECRET);
 
@@ -36,7 +41,13 @@ if (!IS_PROD && !ADMIN_PASSWORD && !ADMIN_PASSWORD_HASH) {
   console.warn('Local mode: admin password "admin123" hai. Live karne se pehle strong password set karna.');
 }
 if (!OTP_REQUIRED && (ADMIN_OTP_BOT_TOKEN || ADMIN_TELEGRAM_CHAT_ID)) {
-  console.warn('SECURITY: Admin OTP aadha configured hai (bot token ya ADMIN_TELEGRAM_CHAT_ID missing) — OTP band hai, sirf password chalega. Dono set karo.');
+  console.warn('SECURITY: Admin OTP aadha configured hai (bot token ya ADMIN_TELEGRAM_CHAT_ID missing) — OTP band hai, sirf password chalega. Dono set karo, ya relay mode ke liye ADMIN_OTP_RELAY_SECRET set karo.');
+}
+if (ADMIN_OTP_RELAY_SECRET && ADMIN_OTP_RELAY_SECRET.length < 32) {
+  console.warn('SECURITY: ADMIN_OTP_RELAY_SECRET chhota hai — kam se kam 32 character ka random secret rakho, isi se pending OTP milta hai.');
+}
+if (OTP_DIRECT && ADMIN_OTP_RELAY_SECRET) {
+  console.warn('Admin OTP: direct mode aur relay secret dono set hain — direct mode chalega, relay pending list khali rahegi.');
 }
 
 // ---------- Seed data ----------
@@ -141,23 +152,44 @@ function sessionCookie(req, token, maxAgeSeconds) {
   return `admin_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${https ? '; Secure' : ''}`;
 }
 
-// Admin login OTP challenges: server par OTP ka sirf HMAC hash, asli OTP kabhi save nahi hota
+// Admin login OTP challenges: verification ke liye server par OTP ka sirf HMAC hash rehta hai
 const otpChallenges = new Map(); // sha256(challengeId) -> { otpHash, expires, attempts }
+// Relay mode mein poller ko bhejne ke liye OTP plaintext sirf memory mein rehta hai
+// (kabhi disk/db/log mein nahi), expiry ya challenge khatm hote hi delete ho jata hai
+const pendingOtpRelays = new Map(); // sha256(challengeId) -> { challengeId, otp, ip, createdAt, expires, sent }
 const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 function otpHash(challengeId, otp) {
   return crypto.createHmac('sha256', SIGNING_SECRET).update(`${challengeId}:${otp}`).digest('hex');
 }
-function createOtpChallenge() {
+function deleteOtpChallenge(key) {
+  otpChallenges.delete(key);
+  pendingOtpRelays.delete(key); // plaintext relay copy bhi saath mein saaf
+}
+function createOtpChallenge(ip) {
   // Ek samay par sirf sabse naya OTP valid rakho, purane challenge khatm
   otpChallenges.clear();
+  pendingOtpRelays.clear();
   const challengeId = crypto.randomBytes(32).toString('hex');
   const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-  otpChallenges.set(sha256(challengeId).toString('hex'), {
+  const now = Date.now();
+  const expires = now + OTP_TTL_MS;
+  const key = sha256(challengeId).toString('hex');
+  otpChallenges.set(key, {
     otpHash: otpHash(challengeId, otp),
-    expires: Date.now() + OTP_TTL_MS,
+    expires,
     attempts: 0
   });
+  if (OTP_RELAY) {
+    pendingOtpRelays.set(key, {
+      challengeId,
+      otp,
+      ip: ip || 'unknown',
+      createdAt: new Date(now).toISOString(),
+      expires,
+      sent: false
+    });
+  }
   return { challengeId, otp };
 }
 
@@ -439,6 +471,37 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---------- Admin ----------
+    // Relay poller ke liye: pending OTP sirf sahi relay secret par, aur sirf ek baar milta hai
+    if (p === '/api/admin/otp/pending' && req.method === 'GET') {
+      // Poller har ~15 second mein aata hai (4/min), 60/min limit use block nahi karegi
+      if (!rateLimit(`otp-relay:${ip}`, 60, 60 * 1000)) {
+        audit('admin_otp_relay_rate_limited', { ip });
+        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+      }
+      const relaySecret = req.headers['x-otp-relay-secret'] || '';
+      if (!ADMIN_OTP_RELAY_SECRET || !safeEqual(relaySecret, ADMIN_OTP_RELAY_SECRET)) {
+        audit('admin_otp_relay_rejected', { ip });
+        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+      }
+      const now = Date.now();
+      const pending = [];
+      for (const [key, entry] of pendingOtpRelays) {
+        if (entry.expires <= now) { pendingOtpRelays.delete(key); continue; }
+        if (entry.sent) continue;
+        entry.sent = true; // ek OTP pending mein sirf ek baar milega
+        pending.push({
+          challengeId: entry.challengeId,
+          otp: entry.otp,
+          ip: entry.ip,
+          createdAt: entry.createdAt,
+          expiresAt: new Date(entry.expires).toISOString()
+        });
+        entry.otp = ''; // poller ko milte hi plaintext memory se bhi saaf
+      }
+      if (pending.length) audit('admin_otp_relay_served', { ip, count: pending.length });
+      return sendJSON(res, 200, { ok: true, pending });
+    }
+
     if (p === '/api/admin/login' && req.method === 'POST') {
       if (!rateLimit(`login:${ip}`, 5, 15 * 60 * 1000)) {
         audit('admin_login_rate_limited', { ip });
@@ -452,15 +515,20 @@ const server = http.createServer(async (req, res) => {
       }
       if (OTP_REQUIRED) {
         // Password sahi hai, lekin session abhi nahi — pehle Telegram OTP verify hoga
-        const { challengeId, otp } = createOtpChallenge();
-        const sent = await sendAdminOtp(otp, ip);
-        if (!sent) {
-          // Fail-closed: OTP nahi gaya to login band, session bilkul nahi milega
-          otpChallenges.delete(sha256(challengeId).toString('hex'));
-          audit('admin_otp_send_failed', { ip });
-          return sendJSON(res, 503, { error: 'OTP Telegram par nahi bhej paya, isliye login band hai. Thodi der baad dobara try karo.' });
+        const { challengeId, otp } = createOtpChallenge(ip);
+        if (OTP_DIRECT) {
+          const sent = await sendAdminOtp(otp, ip);
+          if (!sent) {
+            // Fail-closed: OTP nahi gaya to login band, session bilkul nahi milega
+            deleteOtpChallenge(sha256(challengeId).toString('hex'));
+            audit('admin_otp_send_failed', { ip });
+            return sendJSON(res, 503, { error: 'OTP Telegram par nahi bhej paya, isliye login band hai. Thodi der baad dobara try karo.' });
+          }
+          audit('admin_otp_sent', { ip });
+        } else {
+          // Relay mode: OTP memory queue mein hai, poller secret se lekar Telegram par bhejega
+          audit('admin_otp_relay_queued', { ip });
         }
-        audit('admin_otp_sent', { ip });
         return sendJSON(res, 200, { ok: true, otpRequired: true, challengeId, expiresInSeconds: OTP_TTL_MS / 1000 });
       }
       const { token, csrf } = createSession();
@@ -479,7 +547,7 @@ const server = http.createServer(async (req, res) => {
       const key = /^[a-f0-9]{64}$/.test(challengeId) ? sha256(challengeId).toString('hex') : '';
       const challenge = key ? otpChallenges.get(key) : null;
       if (!challenge || challenge.expires < Date.now()) {
-        if (key) otpChallenges.delete(key);
+        if (key) deleteOtpChallenge(key);
         audit('admin_otp_expired_or_missing', { ip });
         return sendJSON(res, 401, { error: 'OTP expire ho gaya hai ya galat hai. Dobara password daal kar login karo.', challengeExpired: true });
       }
@@ -490,12 +558,12 @@ const server = http.createServer(async (req, res) => {
         audit('admin_otp_failed', { ip, attempts: challenge.attempts });
         await new Promise((r) => setTimeout(r, 500)); // brute-force slow karo
         if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
-          otpChallenges.delete(key);
+          deleteOtpChallenge(key);
           return sendJSON(res, 401, { error: 'Bahut baar galat OTP dala, ye OTP band ho gaya. Dobara password daal kar login karo.', challengeExpired: true });
         }
         return sendJSON(res, 401, { error: `Galat OTP hai. ${OTP_MAX_ATTEMPTS - challenge.attempts} try aur bachi hain.` });
       }
-      otpChallenges.delete(key); // OTP ek hi baar chalega
+      deleteOtpChallenge(key); // OTP ek hi baar chalega
       const { token, csrf } = createSession();
       audit('admin_login_ok', { ip, via: 'otp' });
       return sendJSON(res, 200, { ok: true, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
@@ -610,6 +678,6 @@ server.requestTimeout = 30000;
 server.listen(PORT, () => {
   console.log(`OTT MARKET store chal raha hai: http://localhost:${PORT}`);
   console.log(`Telegram payment: ${PAYMENT_ENABLED ? 'ON (@' + TELEGRAM_BOT_USERNAME + ')' : 'OFF (env vars set karne par on hoga)'}`);
-  console.log(`Admin login OTP: ${OTP_REQUIRED ? 'ON (Telegram par OTP jayega)' : 'OFF (sirf password chalega)'}`);
+  console.log(`Admin login OTP: ${OTP_DIRECT ? 'ON (direct mode, server Telegram par OTP bhejega)' : OTP_RELAY ? 'ON (relay mode, poller pending OTP lekar bhejega)' : 'OFF (sirf password chalega)'}`);
   setupWebhook().catch(() => {});
 });
