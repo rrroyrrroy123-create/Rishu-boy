@@ -9,6 +9,12 @@ OWNER_ID = 7756901807
 NEWS_QUERIES = ["OTT offer India Netflix Prime Hotstar discount",
                 "OTT subscription offer India new plan",
                 "JioHotstar Netflix Prime Video offer India"]
+# Bharat ke bade news channels/sources - Google News Hindi + English
+NEWS_FEEDS = [
+ "https://news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi",
+ "https://news.google.com/rss/search?q=Dainik+Bhaskar+OR+Aaj+Tak+OR+ABP+News+OR+NDTV+India&hl=hi&gl=IN&ceid=IN:hi",
+ "https://news.google.com/rss/search?q=India+breaking+news&hl=en-IN&gl=IN&ceid=IN:en",
+]
 seen = set()
 
 def api(method, params=None, timeout=60):
@@ -20,8 +26,8 @@ def api(method, params=None, timeout=60):
 
 def fetch_news():
     items = []
-    for q in NEWS_QUERIES:
-        url = "https://news.google.com/rss/search?q=" + urllib.parse.quote(q) + "&hl=en-IN&gl=IN&ceid=IN:en"
+    urls = ["https://news.google.com/rss/search?q=" + urllib.parse.quote(q) + "&hl=en-IN&gl=IN&ceid=IN:en" for q in NEWS_QUERIES] + NEWS_FEEDS
+    for url in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             root = ET.fromstring(urllib.request.urlopen(req, timeout=30).read())
@@ -44,7 +50,7 @@ def news_loop():
             for title, link in fetch_news()[:5]:
                 seen.add(link)
                 api("sendMessage", {"chat_id": OWNER_ID, "text":
-                    f"🔥 Naya OTT Offer/News!\n\n{title}\n\n{link}"})
+                    f"📰 Nayi News/Offer!\n\n{title}\n\n{link}"})
         except Exception as e:
             print("news loop error", e, flush=True)
 
