@@ -106,9 +106,13 @@ _rate_warned = {}  # chat_id -> last warning time
 _admin_rate_hits = []  # admin command timestamps (sirf memory mein)
 _admin_rate_warned_at = 0
 _pending_delete = None  # {"id", "name", "expires"} — sirf memory mein, restart par saaf
+# Speed fix (2026-12-30): har kaam alag thread mein chalta hai (OTP, bill,
+# admin bot, order bot) taaki ek slow kaam dusre ko na roke. Shared state
+# (relay-state.json wala dict) sirf is lock ke andar badla/save hota hai.
+_state_lock = threading.RLock()
 
 
-def telegram_call(bot, method, params):
+def telegram_call(bot, method, params, timeout=30):
     """Seedha Telegram Bot API call (urllib). bot = OTP_BOT ya ORDER_BOT.
     Token sirf env se aata hai; token/URL kabhi log ya error mein nahi jata."""
     token = bot_token(bot)
@@ -121,7 +125,7 @@ def telegram_call(bot, method, params):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
     except urllib.error.HTTPError as err:
         description = ""
@@ -268,13 +272,14 @@ def prune_state(state):
 
 
 def save_state(state, path=BILL_MAP_FILE):
-    prune_state(state)
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(state, fh, ensure_ascii=False)
-    os.chmod(tmp, 0o600)  # file mein customer contact/chat_id hota hai
-    os.replace(tmp, path)  # atomic write, aadhi file kabhi save nahi hogi
+    with _state_lock:
+        prune_state(state)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(state, fh, ensure_ascii=False)
+        os.chmod(tmp, 0o600)  # file mein customer contact/chat_id hota hai
+        os.replace(tmp, path)  # atomic write, aadhi file kabhi save nahi hogi
 
 
 def record_bill(state, message_id, order_id, contact):
@@ -358,150 +363,154 @@ def poll_otp_once(secret, state=None, save_path=BILL_MAP_FILE):
         state = load_state(save_path)
     state.setdefault("sent_otps", {})
     data = fetch_pending(secret, "/api/admin/otp/pending", timeout=70)
-    ack_ids = []
-    for item in data.get("pending", []):
-        challenge_id = item.get("challengeId") or ""
-        if challenge_id and challenge_id in state["sent_otps"]:
-            # Ye OTP pehle bhej chuke hain, ack server tak nahi pahuncha hoga.
-            # Dobara mat bhejo, sirf ack karo.
-            ack_ids.append(challenge_id)
-            continue
-        if not item.get("otp"):
-            continue  # kharab entry, expiry par server khud saaf kar dega
-        text = (
-            "🔐 OTT MARKET Admin Login OTP\n\n"
-            f"OTP: {item['otp']}\n\n"
-            "Ye OTP 5 minute mein expire ho jayega. "
-            "Agar tumne login nahi kiya, to password badal do."
-        )
-        try:
-            send_telegram(OTP_BOT, text)
-        except Exception as err:
-            # Ack mat karo — server par OTP rahega, agli poll mein dobara try.
-            # OTP khud log mein kabhi nahi.
-            print("otp send failed err=%s" % type(err).__name__, flush=True)
-            continue
-        print("otp sent", flush=True)
-        if challenge_id:
-            # Dedupe pehle disk par pakka karo, phir ack — beech mein restart
-            # ho jaye to bhi duplicate OTP nahi jayega
-            state["sent_otps"][challenge_id] = {"created_at": time.time()}
-            save_state(state, save_path)
-            ack_ids.append(challenge_id)
-    _ack_quietly(secret, "/api/admin/otp/ack", ack_ids, "otp")
-    return state
-
+    # Fetch lock ke bahar hua; state badalna/bhejna lock ke andar,
+    # taaki dusre thread ka state beech mein na badle
+    with _state_lock:
+        ack_ids = []
+        for item in data.get("pending", []):
+            challenge_id = item.get("challengeId") or ""
+            if challenge_id and challenge_id in state["sent_otps"]:
+                # Ye OTP pehle bhej chuke hain, ack server tak nahi pahuncha hoga.
+                # Dobara mat bhejo, sirf ack karo.
+                ack_ids.append(challenge_id)
+                continue
+            if not item.get("otp"):
+                continue  # kharab entry, expiry par server khud saaf kar dega
+            text = (
+                "🔐 OTT MARKET Admin Login OTP\n\n"
+                f"OTP: {item['otp']}\n\n"
+                "Ye OTP 5 minute mein expire ho jayega. "
+                "Agar tumne login nahi kiya, to password badal do."
+            )
+            try:
+                send_telegram(OTP_BOT, text)
+            except Exception as err:
+                # Ack mat karo — server par OTP rahega, agli poll mein dobara try.
+                # OTP khud log mein kabhi nahi.
+                print("otp send failed err=%s" % type(err).__name__, flush=True)
+                continue
+            print("otp sent", flush=True)
+            if challenge_id:
+                # Dedupe pehle disk par pakka karo, phir ack — beech mein restart
+                # ho jaye to bhi duplicate OTP nahi jayega
+                state["sent_otps"][challenge_id] = {"created_at": time.time()}
+                save_state(state, save_path)
+                ack_ids.append(challenge_id)
+        _ack_quietly(secret, "/api/admin/otp/ack", ack_ids, "otp")
+        return state
 
 def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
     if state is None:
         state = load_state(save_path)
     state.setdefault("sent_notifications", {})
     data = fetch_pending(secret, "/api/admin/notify/pending", timeout=30)
-    helper = ORDER_BOT
-    changed = False
-    ack_ids = []
-    for item in data.get("pending", []):
-        notif_id = item.get("id") or ""
-        if notif_id and notif_id in state["sent_notifications"]:
-            # Ye bill pehle bhej chuke hain, ack server tak nahi pahuncha hoga.
-            # Dobara mat bhejo, sirf ack karo.
-            ack_ids.append(notif_id)
-            continue
-        text = item.get("text", "")
-        if not text:
-            # Kharab entry baar-baar na aaye, isliye ack karke queue saaf karo
-            if notif_id:
+    # Fetch lock ke bahar hua; state badalna/bhejna lock ke andar,
+    # taaki dusre thread ka state beech mein na badle
+    with _state_lock:
+        helper = ORDER_BOT
+        changed = False
+        ack_ids = []
+        for item in data.get("pending", []):
+            notif_id = item.get("id") or ""
+            if notif_id and notif_id in state["sent_notifications"]:
+                # Ye bill pehle bhej chuke hain, ack server tak nahi pahuncha hoga.
+                # Dobara mat bhejo, sirf ack karo.
                 ack_ids.append(notif_id)
-            continue
-        # Bhejne mein chhoti gadbad ho to kuch baar dobara try karo. Phir bhi
-        # fail ho to ack nahi hoga aur agli poll mein bill dobara milega.
-        # Customer ka phone number ho to bill ke neeche WhatsApp button:
-        # Roy dabayega to uska WhatsApp khulega, message likha milega.
-        buttons = None
-        _oid, _contact = parse_bill_meta(item)
-        _digits = "".join(ch for ch in str(_contact or "") if ch.isdigit())
-        if len(_digits) == 10:
-            _digits = "91" + _digits
-        if len(_digits) == 12 and _digits.startswith("91"):
-            import urllib.parse as _up
-            _msg = _up.quote(
-                "Namaste! OTT MARKET se aapke order %s ke baare mein baat karni thi."
-                % (_oid or ""))
-            buttons = [[{"text": "💬 WhatsApp par Customer ko Message Karo",
-                         "url": "https://wa.me/%s?text=%s" % (_digits, _msg)}]]
-        result = None
-        last_err = None
-        for attempt in range(3):
-            try:
-                result = send_telegram(helper, text, buttons=buttons)
-                last_err = None
-                break
-            except Exception as err:
-                last_err = err
-                if attempt < 2:
-                    time.sleep(2)
-        if last_err is not None:
-            # Ack mat karo — bill server queue mein rahega, agli poll mein
-            # dobara milega. Bill ka text log mein mat dalo (customer contact
-            # hota hai), sirf id.
-            print("notify send failed id=%s err=%s" % (item.get("id"), type(last_err).__name__), flush=True)
-        else:
-            print("notify sent id=%s" % item.get("id"), flush=True)
-            # Relay mapping: is bill par Roy reply kare to jawab isi
-            # order ke customer ko jayega
-            order_id, contact = parse_bill_meta(item)
-            message_id = (result or {}).get("message_id")
-            linked_chat_id = None
-            if message_id and order_id:
-                linked_chat_id = record_bill(state, message_id, order_id, contact)
-            if notif_id:
-                # Dedupe + mapping pehle disk par pakka karo, phir ack —
-                # beech mein restart ho jaye to bhi duplicate bill nahi jayega
-                state["sent_notifications"][notif_id] = {
-                    "created_at": time.time(), "orderId": order_id or ""}
-                save_state(state, save_path)
-                changed = False
-                ack_ids.append(notif_id)
-            elif message_id and order_id:
-                changed = True
-            if linked_chat_id:
-                # Customer bill se pehle jud gaya tha, ab pakka jud gaya
+                continue
+            text = item.get("text", "")
+            if not text:
+                # Kharab entry baar-baar na aaye, isliye ack karke queue saaf karo
+                if notif_id:
+                    ack_ids.append(notif_id)
+                continue
+            # Bhejne mein chhoti gadbad ho to kuch baar dobara try karo. Phir bhi
+            # fail ho to ack nahi hoga aur agli poll mein bill dobara milega.
+            # Customer ka phone number ho to bill ke neeche WhatsApp button:
+            # Roy dabayega to uska WhatsApp khulega, message likha milega.
+            buttons = None
+            _oid, _contact = parse_bill_meta(item)
+            _digits = "".join(ch for ch in str(_contact or "") if ch.isdigit())
+            if len(_digits) == 10:
+                _digits = "91" + _digits
+            if len(_digits) == 12 and _digits.startswith("91"):
+                import urllib.parse as _up
+                _msg = _up.quote(
+                    "Namaste! OTT MARKET se aapke order %s ke baare mein baat karni thi."
+                    % (_oid or ""))
+                buttons = [[{"text": "💬 WhatsApp par Customer ko Message Karo",
+                             "url": "https://wa.me/%s?text=%s" % (_digits, _msg)}]]
+            result = None
+            last_err = None
+            for attempt in range(3):
                 try:
-                    send_telegram(
-                        helper,
-                        f"✅ Order mil gaya (Order ID: {order_id}).\n"
-                        "Yahi message karo, OTT MARKET team yahin jawab degi. "
-                        "Apna personal number ya username share karne ki zaroorat nahi hai.",
-                        chat_id=linked_chat_id)
-                    notice = send_telegram(
-                        helper,
-                        f"✅ Customer jud gaya hai (Order ID: {order_id}).\n"
-                        "Bill message par reply karke baat kar sakte ho — jawab bot ki taraf se jayega.",
-                        reply_to=message_id)
-                    record_forward(state, notice.get("message_id"),
-                                   order_id, linked_chat_id)
-                    changed = True
+                    result = send_telegram(helper, text, buttons=buttons)
+                    last_err = None
+                    break
                 except Exception as err:
-                    print("pending link confirm failed err=%s" % type(err).__name__, flush=True)
-    if changed:
-        save_state(state, save_path)
-    # Ack sabse aakhir mein: dedupe disk par pakka ho chuka hai, ack fail ho
-    # to agli poll mein entry dobara milegi lekin duplicate bill nahi jayega
-    _ack_quietly(secret, "/api/admin/notify/ack", ack_ids, "notify")
-    return state
+                    last_err = err
+                    if attempt < 2:
+                        time.sleep(2)
+            if last_err is not None:
+                # Ack mat karo — bill server queue mein rahega, agli poll mein
+                # dobara milega. Bill ka text log mein mat dalo (customer contact
+                # hota hai), sirf id.
+                print("notify send failed id=%s err=%s" % (item.get("id"), type(last_err).__name__), flush=True)
+            else:
+                print("notify sent id=%s" % item.get("id"), flush=True)
+                # Relay mapping: is bill par Roy reply kare to jawab isi
+                # order ke customer ko jayega
+                order_id, contact = parse_bill_meta(item)
+                message_id = (result or {}).get("message_id")
+                linked_chat_id = None
+                if message_id and order_id:
+                    linked_chat_id = record_bill(state, message_id, order_id, contact)
+                if notif_id:
+                    # Dedupe + mapping pehle disk par pakka karo, phir ack —
+                    # beech mein restart ho jaye to bhi duplicate bill nahi jayega
+                    state["sent_notifications"][notif_id] = {
+                        "created_at": time.time(), "orderId": order_id or ""}
+                    save_state(state, save_path)
+                    changed = False
+                    ack_ids.append(notif_id)
+                elif message_id and order_id:
+                    changed = True
+                if linked_chat_id:
+                    # Customer bill se pehle jud gaya tha, ab pakka jud gaya
+                    try:
+                        send_telegram(
+                            helper,
+                            f"✅ Order mil gaya (Order ID: {order_id}).\n"
+                            "Yahi message karo, OTT MARKET team yahin jawab degi. "
+                            "Apna personal number ya username share karne ki zaroorat nahi hai.",
+                            chat_id=linked_chat_id)
+                        notice = send_telegram(
+                            helper,
+                            f"✅ Customer jud gaya hai (Order ID: {order_id}).\n"
+                            "Bill message par reply karke baat kar sakte ho — jawab bot ki taraf se jayega.",
+                            reply_to=message_id)
+                        record_forward(state, notice.get("message_id"),
+                                       order_id, linked_chat_id)
+                        changed = True
+                    except Exception as err:
+                        print("pending link confirm failed err=%s" % type(err).__name__, flush=True)
+        if changed:
+            save_state(state, save_path)
+        # Ack sabse aakhir mein: dedupe disk par pakka ho chuka hai, ack fail ho
+        # to agli poll mein entry dobara milegi lekin duplicate bill nahi jayega
+        _ack_quietly(secret, "/api/admin/notify/ack", ack_ids, "notify")
+        return state
 
 
-# ---------- Telegram admin bot (@panalrishubot) ----------
-# Roy is bot par command bhej kar poori dukaan chala sakta hai, admin panel
-# khole bina. Poller relay secret se server ke /api/admin/relay/* endpoints
-# chalata hai (admin password poller ke paas hai hi nahi).
-# Suraksha: sirf Roy (chat id 7756901807, private chat) ke command chalte hain.
-# Ajnabi/group ko koi jawab nahi milta, taaki bot ka pata hi na chale.
-# Secret/contact log mein kabhi nahi jata.
+    # ---------- Telegram admin bot (@panalrishubot) ----------
+    # Roy is bot par command bhej kar poori dukaan chala sakta hai, admin panel
+    # khole bina. Poller relay secret se server ke /api/admin/relay/* endpoints
+    # chalata hai (admin password poller ke paas hai hi nahi).
+    # Suraksha: sirf Roy (chat id 7756901807, private chat) ke command chalte hain.
+    # Ajnabi/group ko koi jawab nahi milta, taaki bot ka pata hi na chale.
+    # Secret/contact log mein kabhi nahi jata.
 
-class AdminApiError(Exception):
-    """Server ne error diya; message Roy ko dikhane layak Hindi mein hai."""
-
+    class AdminApiError(Exception):
+        """Server ne error diya; message Roy ko dikhane layak Hindi mein hai."""
 
 def admin_api(secret, method, path, body=None, timeout=70):
     """Relay-secret se server ka admin endpoint chalao, parsed JSON wapas do.
@@ -1006,7 +1015,8 @@ def handle_admin_update(update, send_fn, api_fn, now=None):
 
 
 def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
-                            helper=OTP_BOT, api_fn=None, send_fn=None):
+                            helper=OTP_BOT, api_fn=None, send_fn=None,
+                            long_poll=0):
     """OTP bot (@panalrishubot) ke naye message poll karke admin command chalao.
     Offset state file mein alag (admin_offset) save hota hai: pehli baar
     purane update ignore, restart par command dobara nahi chalega."""
@@ -1032,23 +1042,31 @@ def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
         print("admin bot updates initialized offset=%s" % state["admin_offset"], flush=True)
         return True
 
+    # Long-poll: Telegram message aate hi turant jawab deta hai, isliye
+    # command ka reply bina poll-delay ke jata hai. Ye wait lock ke bahar
+    # hai, OTP/bill thread isse nahi rukte.
+    offset = state["admin_offset"]
     data = telegram_call(helper, "getUpdates", {
-        "offset": state["admin_offset"], "timeout": 0, "limit": 100,
+        "offset": offset, "timeout": long_poll, "limit": 100,
         "allowed_updates": ["message"],
-    })
+    }, timeout=long_poll + 15)
     for update in sorted(data.get("result") or [], key=lambda u: u.get("update_id", 0)):
         update_id = update.get("update_id")
-        if not isinstance(update_id, int) or update_id < state["admin_offset"]:
+        if not isinstance(update_id, int) or update_id < offset:
             continue
         try:
+            # Admin command state dict nahi chhoota (sirf offset), isliye
+            # server call lock ke bahar chalti hai aur OTP nahi rukta
             handle_admin_update(update, send_fn, api_fn)
         except Exception as err:
             # Ek kharab update par atke mat raho; command dobara chalane se
             # price/stock phir badal sakta hai, isliye offset aage badhao.
             # Text log mein kabhi nahi.
             print("admin update handle error id=%s err=%s" % (update_id, type(err).__name__), flush=True)
-        state["admin_offset"] = update_id + 1
-        save_state(state, save_path)  # har update ke baad offset pakka save
+        offset = update_id + 1
+        with _state_lock:
+            state["admin_offset"] = offset
+            save_state(state, save_path)  # har update ke baad offset pakka save
     return True
 
 
@@ -1286,7 +1304,7 @@ def handle_update(update, state, send_fn, now=None):
     # Ajnabi ka baki message chup-chaap ignore — kisi ka data kisi aur ko kabhi nahi
 
 
-def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None):
+def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll=0):
     """Order bot ke naye message (getUpdates) ek baar poll karke handle karo.
     Offset state file mein save hota hai, restart par purane message
     dobara handle nahi honge."""
@@ -1310,22 +1328,28 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None):
         print("bot updates initialized offset=%s" % state["offset"], flush=True)
         return True
 
+    # Long-poll (admin bot jaisa): customer/Roy ka message aate hi turant
+    # handle hota hai, wait lock ke bahar hai
+    offset = state["offset"]
     data = telegram_call(helper, "getUpdates", {
-        "offset": state["offset"], "timeout": 0, "limit": 100,
+        "offset": offset, "timeout": long_poll, "limit": 100,
         "allowed_updates": ["message"],
-    })
+    }, timeout=long_poll + 15)
     for update in sorted(data.get("result") or [], key=lambda u: u.get("update_id", 0)):
         update_id = update.get("update_id")
-        if not isinstance(update_id, int) or update_id < state["offset"]:
+        if not isinstance(update_id, int) or update_id < offset:
             continue
-        try:
-            handle_update(update, state, send_fn)
-        except Exception as err:
-            # Ek kharab update par atke mat raho, warna wahi baar-baar chalega
-            # aur duplicate message ja sakta hai. Text log mein kabhi nahi.
-            print("bot update handle error id=%s err=%s" % (update_id, type(err).__name__), flush=True)
-        state["offset"] = update_id + 1
-        save_state(state, save_path)  # har update ke baad offset pakka save
+        # handle_update state badalta hai, isliye lock ke andar
+        with _state_lock:
+            try:
+                handle_update(update, state, send_fn)
+            except Exception as err:
+                # Ek kharab update par atke mat raho, warna wahi baar-baar chalega
+                # aur duplicate message ja sakta hai. Text log mein kabhi nahi.
+                print("bot update handle error id=%s err=%s" % (update_id, type(err).__name__), flush=True)
+            offset = update_id + 1
+            state["offset"] = offset
+            save_state(state, save_path)  # har update ke baad offset pakka save
     return True
 
 
@@ -1363,6 +1387,28 @@ def start_health_server(port=None):
     return server
 
 
+def _run_loop(name, fn, interval):
+    """Ek kaam apne thread mein baar-baar chalao. interval = do chakkar ke
+    beech kam se kam samay (second); long-poll wale kaam ke liye 0, kyunki
+    wait Telegram khud karata hai. Galti par 2 second ruk kar phir try,
+    taaki server down ho to hammer na ho."""
+    while True:
+        started = time.time()
+        failed = False
+        try:
+            fn()
+        except RuntimeError as err:
+            failed = True
+            print("%s poll error:" % name, str(err)[:200], flush=True)
+        except Exception as err:
+            failed = True
+            print("%s poll error:" % name, type(err).__name__, flush=True)
+        if failed:
+            time.sleep(2)
+        elif interval:
+            time.sleep(max(0.1, interval - (time.time() - started)))
+
+
 def main():
     missing = missing_env()
     if missing:
@@ -1372,38 +1418,27 @@ def main():
         return 1
     secret = relay_secret()
     try:
-        poll_seconds = max(1, int(os.environ.get("POLL_SECONDS") or 10))
+        poll_seconds = max(1, int(os.environ.get("POLL_SECONDS") or 2))
     except ValueError:
-        poll_seconds = 10
+        poll_seconds = 2
     start_health_server()
     state = load_state()
-    print("ott relay started", flush=True)
+    print("ott relay started (fast threaded mode)", flush=True)
+    # Speed fix: pehle sab kaam ek hi line mein hota tha — ek slow server
+    # call OTP, bill aur admin command sab ko rokti thi. Ab har kaam alag
+    # thread mein hai: OTP har poll_seconds mein, bill har 2 second mein,
+    # admin/order bot long-poll par (message aate hi turant).
+    jobs = [
+        ("otp", lambda: poll_otp_once(secret, state), poll_seconds),
+        ("notify", lambda: poll_notify_once(secret, state), max(2, poll_seconds)),
+        ("admin bot", lambda: poll_admin_updates_once(state, secret, long_poll=25), 0),
+        ("bot updates", lambda: poll_bot_updates_once(state, long_poll=25), 0),
+    ]
+    for name, fn, interval in jobs:
+        threading.Thread(target=_run_loop, args=(name, fn, interval),
+                         name=name, daemon=True).start()
     while True:
-        # OTP pehle (login par Roy wait karta hai), phir order notifications,
-        # phir relay chat aur admin bot ke message. Sab alag try mein hain
-        # taaki ek fail ho to dusra na ruke.
-        try:
-            poll_otp_once(secret, state)
-        except Exception as err:  # keep relay alive through sleep/network hiccups
-            print("otp poll error:", type(err).__name__, flush=True)
-        try:
-            poll_notify_once(secret, state)
-        except Exception as err:
-            print("notify poll error:", type(err).__name__, flush=True)
-        try:
-            poll_bot_updates_once(state)
-        except RuntimeError as err:
-            print("bot updates poll error:", str(err)[:200], flush=True)
-        except Exception as err:
-            print("bot updates poll error:", type(err).__name__, flush=True)
-        try:
-            # Admin bot: OTP bot par Roy ke command (alag offset, alag bot)
-            poll_admin_updates_once(state, secret)
-        except RuntimeError as err:
-            print("admin bot updates poll error:", str(err)[:200], flush=True)
-        except Exception as err:
-            print("admin bot updates poll error:", type(err).__name__, flush=True)
-        time.sleep(poll_seconds)
+        time.sleep(3600)
 
 
 if __name__ == "__main__":
