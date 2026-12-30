@@ -373,13 +373,66 @@ function verifyPayload(payload) {
   if (!orderId || !sig) return null;
   return safeEqual(signPayload(orderId), payload) ? orderId : null;
 }
+// Order notification relay queue: bot token server par na ho (jaise token Muse ke
+// Secure Vault mein hai) to notification yahan memory mein rehti hai aur bahari
+// poller secret se lekar Roy ke DM mein bhejta hai — channel par kabhi nahi.
+// Queue bounded hai: 100 se zyada ho to sabse purani gir jayegi, nayi nahi.
+const pendingNotifications = []; // { id, text, time }
+const NOTIFY_QUEUE_MAX = 100;
+const NOTIFY_DIRECT = !!(ADMIN_TELEGRAM_CHAT_ID && (TELEGRAM_BOT_TOKEN || ADMIN_OTP_BOT_TOKEN));
+const NOTIFY_RELAY = !NOTIFY_DIRECT && !!ADMIN_OTP_RELAY_SECRET;
+
 async function notifyAdmin(text) {
   // Payment bot na ho to OTP wale bot se hi notification bhej do,
   // warna sirf OTP bot set hone par order ki khabar kabhi nahi milti thi
   const token = TELEGRAM_BOT_TOKEN || ADMIN_OTP_BOT_TOKEN;
   if (ADMIN_TELEGRAM_CHAT_ID && token) {
     await telegramAPI('sendMessage', { chat_id: ADMIN_TELEGRAM_CHAT_ID, text }, token);
+    return;
   }
+  if (ADMIN_OTP_RELAY_SECRET) {
+    // Direct bot nahi hai lekin relay secret hai: poller ke liye queue mein daalo.
+    // Text mein customer ka contact hota hai, isliye log/audit mein kabhi mat dalo.
+    pendingNotifications.push({
+      id: crypto.randomBytes(8).toString('hex'),
+      text,
+      time: new Date().toISOString()
+    });
+    while (pendingNotifications.length > NOTIFY_QUEUE_MAX) {
+      pendingNotifications.shift(); // sabse purani hatao
+      audit('admin_notify_queue_dropped_oldest', { queueSize: pendingNotifications.length });
+    }
+    audit('admin_notify_queued', { queueSize: pendingNotifications.length });
+  }
+}
+
+// Bill jaisa order message: Order ID, customer, har item (plan, qty, price,
+// line total), kul total, payment method/status aur IST time.
+function formatIST(date) {
+  return new Date(date).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  });
+}
+function orderBillMessage(order, heading, paymentLine, when) {
+  const lines = [
+    heading,
+    '━━━━━━━━━━━━━━',
+    `Order ID: ${order.id}`,
+    `Naam: ${order.name}`,
+    `Contact: ${order.contact}`,
+    '━━━━━━━━━━━━━━'
+  ];
+  order.items.forEach((item, i) => {
+    lines.push(`${i + 1}. ${item.name}${item.plan ? ` (${item.plan})` : ''}`);
+    lines.push(`   ₹${item.price} × ${item.qty} = ₹${item.price * item.qty}`);
+  });
+  lines.push('━━━━━━━━━━━━━━');
+  lines.push(`Kul Total: ₹${order.total}`);
+  lines.push(`Payment: ${paymentLine}`);
+  if (order.note) lines.push(`Note: ${order.note}`);
+  lines.push(`Time: ${formatIST(when || order.createdAt || Date.now())} IST`);
+  return lines.join('\n');
 }
 async function sendAdminOtp(otp, ip) {
   const time = new Date().toLocaleString('en-IN', {
@@ -486,10 +539,19 @@ async function handleTelegramWebhook(req, res) {
         return sendJSON(res, 200, { ok: true }); // duplicate webhook, dobara kuch mat karo
       }
       if (order.paymentStatus === 'paid') {
+        // Wahi duplicate charge ka webhook dobara aaya hai to alert repeat mat karo
+        const chargeId = cleanText(payment.telegram_payment_charge_id, 128);
+        if (Array.isArray(order.duplicateChargeIds) && order.duplicateChargeIds.includes(chargeId)) {
+          return sendJSON(res, 200, { ok: true });
+        }
         // Dusri baar payment aa gaya (alag charge) — purani entry mat badlo,
         // admin ko turant batao taaki refund ho sake
+        order.duplicateChargeIds = [...(order.duplicateChargeIds || []), chargeId].slice(-20);
+        saveDB();
         audit('payment_duplicate', { orderId: order.id, total: order.total });
-        await notifyAdmin(`⚠️ Order ${order.id} par dusra payment aa gaya hai (₹${order.total}). Customer ko refund check karo.`);
+        await notifyAdmin(orderBillMessage(order,
+          '⚠️ Duplicate Payment Alert — OTT MARKET\nIs order par dusra payment aa gaya hai, customer ko refund check karo!',
+          'Telegram Payment — dusra payment aa gaya ⚠️', Date.now()));
         return sendJSON(res, 200, { ok: true });
       }
       const wasCancelled = order.status === 'Cancelled';
@@ -514,7 +576,9 @@ async function handleTelegramWebhook(req, res) {
         chat_id: message.chat.id,
         text: `Payment mil gaya ✅\nOrder ID: ${order.id}\nTotal: ₹${order.total}\nPlan ki details jald hi isi chat par bheji jayengi.`
       });
-      await notifyAdmin(`💰 Naya PAID order!\nOrder ID: ${order.id}\nNaam: ${order.name}\nContact: ${order.contact}\nItems: ${order.items.map((i) => `${i.name} x${i.qty}`).join(', ')}\nTotal: ₹${order.total}`);
+      await notifyAdmin(orderBillMessage(order,
+        '💰 PAID Order — OTT MARKET\nPayment mil gaya hai, ab delivery karo.',
+        'Telegram Payment — PAID ✅', order.paidAt));
       return sendJSON(res, 200, { ok: true });
     }
   } catch (err) {
@@ -611,7 +675,9 @@ const server = http.createServer(async (req, res) => {
       if (db.orders.length > 5000) db.orders.length = 5000;
       saveDB();
       audit('order_created', { orderId: order.id, total });
-      notifyAdmin(`🧾 Naya order!\nOrder ID: ${order.id}\nNaam: ${name}\nContact: ${contact}\nTotal: ₹${total}\nPayment: ${payment}`).catch(() => {});
+      notifyAdmin(orderBillMessage(order,
+        '🧾 Naya Order — OTT MARKET',
+        `${payment} — payment baki hai (Pending)`, order.createdAt)).catch(() => {});
       return sendJSON(res, 201, { order: { id: order.id, name, contact, payment, items: orderItems, total } });
     }
 
@@ -644,6 +710,24 @@ const server = http.createServer(async (req, res) => {
         entry.otp = ''; // poller ko milte hi plaintext memory se bhi saaf
       }
       if (pending.length) audit('admin_otp_relay_served', { ip, count: pending.length });
+      return sendJSON(res, 200, { ok: true, pending });
+    }
+
+    // Relay poller ke liye: pending order notifications sirf sahi relay secret par,
+    // aur har notification sirf ek baar milti hai (fetch ke baad queue se hat jati hai)
+    if (p === '/api/admin/notify/pending' && req.method === 'GET') {
+      // OTP relay jaisi hi rate limit — poller har ~10 second mein aata hai
+      if (!rateLimit(`notify-relay:${ip}`, 60, 60 * 1000)) {
+        audit('admin_notify_relay_rate_limited', { ip });
+        return sendJSON(res, 429, { error: 'Bahut zyada request. Thodi der baad try karo.' });
+      }
+      const relaySecret = req.headers['x-otp-relay-secret'] || '';
+      if (!ADMIN_OTP_RELAY_SECRET || !safeEqual(relaySecret, ADMIN_OTP_RELAY_SECRET)) {
+        audit('admin_notify_relay_rejected', { ip });
+        return sendJSON(res, 401, { error: 'Relay secret galat hai.' });
+      }
+      const pending = pendingNotifications.splice(0, pendingNotifications.length);
+      if (pending.length) audit('admin_notify_relay_served', { ip, count: pending.length });
       return sendJSON(res, 200, { ok: true, pending });
     }
 
@@ -868,5 +952,6 @@ server.listen(PORT, () => {
   console.log(`OTT MARKET store chal raha hai: http://localhost:${PORT}`);
   console.log(`Telegram payment: ${PAYMENT_ENABLED ? 'ON (@' + TELEGRAM_BOT_USERNAME + ')' : 'OFF (env vars set karne par on hoga)'}`);
   console.log(`Admin login OTP: ${OTP_DIRECT ? 'ON (direct mode, server Telegram par OTP bhejega)' : OTP_RELAY ? 'ON (relay mode, poller pending OTP lekar bhejega)' : 'OFF (sirf password chalega)'}`);
+  console.log(`Order notifications: ${NOTIFY_DIRECT ? 'ON (direct mode, server Roy ko Telegram par bill bhejega)' : NOTIFY_RELAY ? 'ON (relay mode, poller pending bill lekar Roy ke DM mein bhejega)' : 'OFF (direct bot ya ADMIN_OTP_RELAY_SECRET set karo)'}`);
   setupWebhook().catch(() => {});
 });

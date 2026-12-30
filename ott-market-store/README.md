@@ -82,6 +82,14 @@ Relay mode mein `ADMIN_TELEGRAM_CHAT_ID` ki zaroorat nahi hai. Kaam aise hota ha
 
 Dhyaan do — **direct mode pehle chalta hai**: agar bot token (`ADMIN_OTP_BOT_TOKEN` ya `TELEGRAM_BOT_TOKEN`) aur `ADMIN_TELEGRAM_CHAT_ID` dono set hain, to server OTP khud bhejega aur relay pending list hamesha khali rahegi, chahe relay secret bhi set ho. Iska matlab: baad mein payment bot ka token + chat ID set karte hi mode apne aap direct ho jayega aur OTP payment bot se aane lagega, relay bot se nahi.
 
+### Order notification (bill) bhi isi relay se
+
+Har naya order, PAID order aur duplicate payment alert par bill jaisa message (Order ID, customer naam/contact, har item ka plan/qty/price/line total, kul total, payment method/status, IST time) admin ko jata hai:
+
+- **Direct mode** (bot token + `ADMIN_TELEGRAM_CHAT_ID` set hai): server khud Telegram par bhejta hai.
+- **Relay mode** (direct bot nahi, lekin `ADMIN_OTP_RELAY_SECRET` set hai): bill server ki memory queue (zyada se zyada 100, usse zyada par sabse purana girta hai) mein rehta hai. Poller `GET /api/admin/notify/pending` par wahi `x-otp-relay-secret` header bhejkar le jata hai — galat/missing secret par `401`, rate limit 60/minute/IP. Jawab: `{ "ok": true, "pending": [ { "id": "...", "text": "<bill>", "time": "<ISO time>" } ] }`. Har notification **sirf ek baar** milti hai (fetch ke baad queue se hat jati hai), isliye poller ko mila bill turant admin ke DM mein bhejna chahiye — channel par kabhi nahi.
+- Server restart/redeploy par memory queue saaf ho jati hai, isliye poller ka chalte rehna zaroori hai; order khud admin panel mein hamesha dikhega.
+
 ## Apne computer par chalao
 
 ```bash
