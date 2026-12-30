@@ -1,4 +1,4 @@
-![Roy - Developer](assets/banner.jpg)
+![Roy - Developer](https://files.catbox.moe/nkngvw.jpg)
 
 # 👋 Hi, I'm Roy
 
