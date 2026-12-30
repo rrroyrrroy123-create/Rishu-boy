@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """OTT news bot for Render. Set BOT_TOKEN env var."""
-import json, os, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import json, os, re, threading, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TOKEN = os.environ["BOT_TOKEN"]
@@ -34,28 +34,35 @@ def fetch_news():
             for it in root.iter("item"):
                 title = (it.findtext("title") or "").strip()
                 link = (it.findtext("link") or "").strip()
+                desc = re.sub("<[^>]+>", "", it.findtext("description") or "").strip()
                 if title and link and link not in seen:
-                    items.append((title, link))
+                    items.append((title, link, desc))
         except Exception as e:
             print("news fetch error", e, flush=True)
     return items
 
 def news_loop():
-    for _, link in fetch_news():
+    for _, link, _ in fetch_news():
         seen.add(link)
     print("news watcher started", len(seen), flush=True)
     while True:
         time.sleep(300)
         try:
             fresh, keys = [], set()
-            for title, link in fetch_news():
+            for title, link, desc in fetch_news():
                 key = " ".join(sorted(set(title.lower().split("-")[0].split()))[:6])
                 if key in keys: continue
-                keys.add(key); seen.add(link); fresh.append((title, link))
+                keys.add(key); seen.add(link); fresh.append((title, desc))
                 if len(fresh) >= 5: break
             if fresh:
-                text = "📰 Nayi News/Offer (sab channels se, duplicate hatakar):\n\n" + "\n\n".join(f"• {t}\n{l}" for t,l in fresh)
-                api("sendMessage", {"chat_id": OWNER_ID, "text": text})
+                lines = ["🗞️ *AAJ KI TAAZA KHABAR*", "━━━━━━━━━━━━━━━"]
+                for i,(t,d) in enumerate(fresh,1):
+                    head, _, src = t.rpartition(" - ")
+                    lines.append(f"\n*{i}. {head or t}*")
+                    if src: lines.append(f"_{src}_")
+                    if d and d.lower() not in t.lower(): lines.append(d[:300])
+                text = "\n".join(lines)
+                api("sendMessage", {"chat_id": OWNER_ID, "text": text, "parse_mode": "Markdown", "disable_web_page_preview": True})
         except Exception as e:
             print("news loop error", e, flush=True)
 
