@@ -173,6 +173,13 @@ def fetch_pending(secret, path, timeout):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            last = e
+            # 4xx (galat secret 401, rate limit 429...) dobara try karne se
+            # theek nahi hoga; turant 3 retry store ki rate limit aur
+            # kha jayegi aur asli wajah chhup jayegi. Agli poll try karegi.
+            if 400 <= e.code < 500:
+                break
         except Exception as e:
             last = e
     raise last
@@ -507,16 +514,20 @@ def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
         return state
 
 
-    # ---------- Telegram admin bot (@panalrishubot) ----------
-    # Roy is bot par command bhej kar poori dukaan chala sakta hai, admin panel
-    # khole bina. Poller relay secret se server ke /api/admin/relay/* endpoints
-    # chalata hai (admin password poller ke paas hai hi nahi).
-    # Suraksha: sirf Roy (chat id 7756901807, private chat) ke command chalte hain.
-    # Ajnabi/group ko koi jawab nahi milta, taaki bot ka pata hi na chale.
-    # Secret/contact log mein kabhi nahi jata.
+# ---------- Telegram admin bot (@panalrishubot) ----------
+# Roy is bot par command bhej kar poori dukaan chala sakta hai, admin panel
+# khole bina. Poller relay secret se server ke /api/admin/relay/* endpoints
+# chalata hai (admin password poller ke paas hai hi nahi).
+# Suraksha: sirf Roy (chat id 7756901807, private chat) ke command chalte hain.
+# Ajnabi/group ko koi jawab nahi milta, taaki bot ka pata hi na chale.
+# Secret/contact log mein kabhi nahi jata.
+# NOTE: ye class module level par hi rehni chahiye. Ek baar ye galti se
+# poll_notify_once ke andar indent ho gayi thi (return ke baad, dead code),
+# to admin_api/handle_admin_update mein AdminApiError naam hi nahi mila:
+# store API error dete hi NameError aata tha aur Roy ko koi jawab nahi jata tha.
 
-    class AdminApiError(Exception):
-        """Server ne error diya; message Roy ko dikhane layak Hindi mein hai."""
+class AdminApiError(Exception):
+    """Server ne error diya; message Roy ko dikhane layak Hindi mein hai."""
 
 def admin_api(secret, method, path, body=None, timeout=70):
     """Relay-secret se server ka admin endpoint chalao, parsed JSON wapas do.
@@ -568,6 +579,7 @@ ADMIN_HELP = (
     "/menu — neeche wala button menu dikhao\n"
     "/aaj — aaj ka overview (orders, kamai, kam stock)\n"
     "/orders — taaza 10 orders\n"
+    "/pending — pending orders ki list\n"
     "/stock — saare products ka price + stock\n"
     "/server — server load, RAM aur aaj ka traffic\n"
     "\n"
@@ -775,10 +787,10 @@ def _format_server(data):
     return "\n".join(lines)
 
 
-def _format_orders(orders):
+def _format_orders(orders, title=None, empty=None):
     if not orders:
-        return "🧾 Abhi tak koi order nahi aaya."
-    lines = ["🧾 Taaza %d Orders" % len(orders), "━━━━━━━━━━━━━━"]
+        return empty or "🧾 Abhi tak koi order nahi aaya."
+    lines = [title or "🧾 Taaza %d Orders" % len(orders), "━━━━━━━━━━━━━━"]
     for order in orders:
         emoji = _STATUS_EMOJI.get(order.get("status"), "🧾")
         items = ", ".join("%s ×%s" % (i.get("name", ""), i.get("qty", 1))
@@ -1015,6 +1027,21 @@ def handle_admin_update(update, send_fn, api_fn, now=None):
                 send_fn(ROY_CHAT_ID, "✅ Theek hai, %s delete nahi kiya." % name, None)
             else:
                 send_fn(ROY_CHAT_ID, "ℹ️ Kuch pending nahi hai.", None)
+
+        elif command == "/pending" and not arg:
+            # Button tap / bina order id: pending orders ki list dikhao.
+            # Order id ke saath /pending OMxxxx neeche status badalta hai.
+            data = api_fn("GET", "/api/admin/relay/orders?limit=50")
+            all_orders = data.get("orders", [])
+            pending_orders = [o for o in all_orders
+                              if o.get("status") == "Pending"]
+            text_out = _format_orders(
+                pending_orders,
+                title="⏳ Pending Orders — %d" % len(pending_orders),
+                empty="✅ Koi pending order nahi hai. Sab clear hai!")
+            if len(all_orders) >= 50:
+                text_out += "\nℹ️ Ye taaza 50 orders mein se pending wale hain."
+            send_fn(ROY_CHAT_ID, text_out, None)
 
         elif command in _ORDER_COMMANDS:
             order_id = arg.split()[0].upper() if arg.split() else ""
@@ -1435,6 +1462,11 @@ def _run_loop(name, fn, interval):
         except RuntimeError as err:
             failed = True
             print("%s poll error:" % name, str(err)[:200], flush=True)
+        except urllib.error.HTTPError as err:
+            # Sirf status code log karo (401 = secret mismatch, 429 = rate
+            # limit) — URL/secret kabhi nahi. Bina code ke wajah pata nahi chalti.
+            failed = True
+            print("%s poll error: HTTPError %s" % (name, err.code), flush=True)
         except Exception as err:
             failed = True
             print("%s poll error:" % name, type(err).__name__, flush=True)

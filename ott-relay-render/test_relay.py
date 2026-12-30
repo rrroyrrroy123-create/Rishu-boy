@@ -266,10 +266,41 @@ for label, path in (("📦 Stock", "/api/admin/relay/products"),
     roy_admin(label)
     check("button %s -> %s" % (label, path),
           len(admin_sent) == 1 and api_calls and api_calls[-1][1] == path)
-roy_admin("⏳ Pending")  # /pending bina order id ke: usage prompt, api call nahi
-check("button ⏳ Pending -> /pending prompt",
-      len(admin_sent) == 1 and "/pending OMxxxx" in admin_sent[0][1]
-      and api_calls == [])
+roy_admin("⏳ Pending")  # /pending bina order id ke: pending list (khali stub)
+check("button ⏳ Pending -> pending list",
+      len(admin_sent) == 1 and "Koi pending order nahi" in admin_sent[0][1]
+      and api_calls and api_calls[-1][1] == "/api/admin/relay/orders?limit=50")
+# Pending list sirf Pending status wale dikhaye, baaki nahi
+def pending_api(method, path, body=None):
+    api_calls.append((method, path, body))
+    if path.startswith("/api/admin/relay/orders"):
+        return {"orders": [
+            {"id": "OMPENDING1", "status": "Pending", "name": "A",
+             "contact": "@a", "items": [{"name": "Netflix", "qty": 1}],
+             "total": 149, "payment": "UPI", "createdAt": ""},
+            {"id": "OMPAID2222", "status": "Paid", "name": "B",
+             "contact": "@b", "items": [{"name": "Prime", "qty": 1}],
+             "total": 99, "payment": "UPI", "createdAt": ""},
+        ]}
+    return {"order": {"id": "OMPENDING1"}, "previousStatus": "Paid"}
+admin_sent.clear(); api_calls.clear()
+relay.handle_admin_update({"message": {
+    "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+    "from": {"id": relay.ROY_CHAT_ID}, "text": "/pending"}},
+    admin_send, pending_api)
+check("/pending list mein sirf pending order",
+      len(admin_sent) == 1 and "OMPENDING1" in admin_sent[0][1]
+      and "OMPAID2222" not in admin_sent[0][1]
+      and "Pending Orders — 1" in admin_sent[0][1])
+# /pending OMxxxx ab bhi status badalta hai
+admin_sent.clear(); api_calls.clear()
+relay.handle_admin_update({"message": {
+    "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+    "from": {"id": relay.ROY_CHAT_ID}, "text": "/pending OMPENDING1"}},
+    admin_send, pending_api)
+check("/pending OMxxxx status badalta hai",
+      api_calls and api_calls[-1][1] == "/api/admin/relay/order-status"
+      and api_calls[-1][2] == {"orderId": "OMPENDING1", "status": "Pending"})
 roy_admin("❓ Help")
 check("button ❓ Help -> help + keyboard",
       len(admin_sent) == 1 and "Admin Bot" in admin_sent[0][1]
@@ -278,6 +309,79 @@ check("button ❓ Help -> help + keyboard",
 sent.clear()
 relay.send_telegram(relay.OTP_BOT, "menu", reply_markup=expected_keyboard)
 check("send_telegram reply_markup payload", sent[-1][3] == expected_keyboard)
+
+# ---- 6c. Admin API error par Roy ko jawab jaye, chuppi/NameError nahi ----
+# Regression: AdminApiError ek baar poll_notify_once ke andar indent ho gaya
+# tha, to store API error (jaise 401 wrong secret) par NameError aata tha aur
+# Stock/Orders/Aaj/Server button par koi jawab nahi jata tha. Success wale
+# stub tests ye pakad nahi paye, isliye error path yahan test hota hai.
+import io
+check("AdminApiError module level par hai",
+      isinstance(getattr(relay, "AdminApiError", None), type))
+
+
+def urlopen_401(req, timeout=70):
+    raise urllib.error.HTTPError(
+        req.full_url, 401, "Unauthorized", {},
+        io.BytesIO(b'{"error": "Wrong relay secret."}'))
+
+
+_real_urlopen2 = urllib.request.urlopen
+urllib.request.urlopen = urlopen_401
+try:
+    relay.admin_api("fake-secret", "GET", "/api/admin/relay/products")
+    check("admin_api 401 par AdminApiError", False)
+except relay.AdminApiError as err:
+    check("admin_api 401 par AdminApiError, server message ke saath",
+          "Wrong relay secret" in str(err))
+except BaseException as err:  # NameError yahan aaya to bug wapas aa gaya
+    check("admin_api 401 par AdminApiError (mila %s)" % type(err).__name__, False)
+finally:
+    urllib.request.urlopen = _real_urlopen2
+
+# fetch_pending 4xx par turant retry na kare (rate limit bachegi)
+fetch_calls = [0]
+
+
+def urlopen_401_count(req, timeout=70):
+    fetch_calls[0] += 1
+    return urlopen_401(req, timeout)
+
+
+urllib.request.urlopen = urlopen_401_count
+try:
+    relay_real.fetch_pending("fake-secret", "/api/admin/otp/pending", timeout=5)
+    check("fetch_pending 401 raise kare", False)
+except urllib.error.HTTPError as err:
+    check("fetch_pending 401 raise kare, retry nahi",
+          err.code == 401 and fetch_calls[0] == 1)
+finally:
+    urllib.request.urlopen = _real_urlopen2
+
+
+def failing_api_admin_error(method, path, body=None):
+    raise relay.AdminApiError("Wrong relay secret.")
+
+
+def failing_api_generic(method, path, body=None):
+    raise ConnectionError("boom")
+
+
+for text in ("📦 Stock", "🧾 Orders", "📅 Aaj", "🖥️ Server", "⏳ Pending",
+             "/stock", "/orders", "/aaj", "/server", "/pending"):
+    for api_fn, needle in ((failing_api_admin_error, "Wrong relay secret"),
+                           (failing_api_generic, "Server se baat nahi ho payi")):
+        admin_sent.clear()
+        relay._admin_rate_hits = []  # rate limit test ka hissa nahi hai
+        try:
+            relay.handle_admin_update({"message": {
+                "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+                "from": {"id": relay.ROY_CHAT_ID}, "text": text}},
+                admin_send, api_fn)
+            ok = len(admin_sent) == 1 and needle in admin_sent[0][1]
+        except BaseException:
+            ok = False
+        check("API error par %s ka jawab jaye (%s)" % (text, needle[:12]), ok)
 
 # ---- 7. State atomic save/load ----
 relay.save_state(state, state_path)
