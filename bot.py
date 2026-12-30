@@ -14,6 +14,10 @@ NEWS_FEEDS = [
  "https://news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi",
  "https://news.google.com/rss/search?q=Dainik+Bhaskar+OR+Aaj+Tak+OR+ABP+News+OR+NDTV+India&hl=hi&gl=IN&ceid=IN:hi",
  "https://news.google.com/rss/search?q=India+breaking+news&hl=en-IN&gl=IN&ceid=IN:en",
+ # Poori duniya ki khabar
+ "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en",
+ "https://news.google.com/rss/search?q=world+breaking+news&hl=en-US&gl=US&ceid=US:en",
+ "https://news.google.com/rss/search?q=BBC+OR+Reuters+OR+Al+Jazeera+world+news&hl=en-US&gl=US&ceid=US:en",
 ]
 seen = set()
 
