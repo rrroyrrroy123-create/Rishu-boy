@@ -13,7 +13,7 @@ def ask(chat,text):
     h.append({"role":"user","parts":[{"text":text}]})
     body={"systemInstruction":{"parts":[{"text":"Tum Rishu agent ho, Roy ke Telegram bot. Hindi me dost jaise, saaf aur achhe se jawab do. OTT, offers aur general sawalon me madad karo."}]},
           "contents":h[-10:]}
-    req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+    req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
         data=json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":GEMINI})
     with urllib.request.urlopen(req,timeout=60) as r: d=json.load(r)
     out=d["candidates"][0]["content"]["parts"][0]["text"]
@@ -21,7 +21,7 @@ def ask(chat,text):
     return out
 def make_image(prompt):
     body={"contents":[{"parts":[{"text":prompt}]}]}
-    req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-preview-image-generation:generateContent",
+    req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent",
         data=json.dumps(body).encode(),headers={"Content-Type":"application/json","x-goog-api-key":GEMINI})
     with urllib.request.urlopen(req,timeout=120) as r: d=json.load(r)
     for part in d["candidates"][0]["content"]["parts"]:
