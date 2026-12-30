@@ -271,6 +271,144 @@ def instagram_photo(url, td):
     log(f"instagram_photo files={files}")
     return files
 
+# ---- Quality / MP3 buttons (2026-12-30 Roy ki maang) ----
+PENDING = {}  # token -> url (callback_data 64 byte limit, isliye token)
+QUALITIES = [360, 480, 720, 1080]
+
+def quality_fmt(q):
+    return (f"bv*[height<={q}][filesize<45M][ext=mp4]+ba[ext=m4a]/"
+            f"bv*[height<={q}][ext=mp4]+ba[ext=m4a]/b[height<={q}][ext=mp4]/"
+            f"bv*[height<={q}]+ba/b[height<={q}]/bv*+ba/b")
+
+def probe_heights(url):
+    """Available heights pata karo. Fail ho to None (sab buttons dikhenge)."""
+    clients = [None, "tv_embedded", "mweb"] if YT_RE.search(url) else [None]
+    for client in clients:
+        cmd = ytdlp_cmd() + ["--no-playlist", "--socket-timeout", "30",
+                           "--retries", "3", "--extractor-retries", "3",
+                           "--dump-single-json", "--no-progress", "--no-warnings"]
+        if HAS_NODE:
+            cmd += ["--js-runtimes", "node"]
+        if client:
+            cmd += ["--extractor-args", f"youtube:player_client={client}"]
+        cmd.append(url)
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            info = json.loads(p.stdout)
+        except Exception as e:
+            log("probe fail", client, type(e).__name__)
+            continue
+        heights = set()
+        for e in (info.get("entries") or [info]):
+            if isinstance(e, dict):
+                for f in e.get("formats") or []:
+                    if f.get("height"):
+                        heights.add(int(f["height"]))
+                if e.get("height"):
+                    heights.add(int(e["height"]))
+        if heights:
+            log(f"probe heights={sorted(heights)} client={client}")
+            return heights
+    return None
+
+def send_audio(chat_id, path, caption="🎵 MP3 downloaded by @Otppanalrishubot"):
+    return send_file(chat_id, path, "sendAudio", "audio", "audio.mp3",
+                     "audio/mpeg", caption)
+
+def ytdlp_audio(url, td, client=None):
+    """MP3 audio attempt. (files, stderr) return."""
+    out = os.path.join(td, "a.%(ext)s")
+    cmd = ytdlp_cmd() + ["--no-playlist", "--max-filesize", "49M",
+                       "--socket-timeout", "60", "--retries", "10",
+                       "--fragment-retries", "10", "--extractor-retries", "10",
+                       "--retry-sleep", "3", "--no-progress", "--no-warnings",
+                       "-f", "ba[ext=m4a]/ba/best", "-x", "--audio-format", "mp3",
+                       "--audio-quality", "192K", "-o", out]
+    if HAS_NODE:
+        cmd += ["--js-runtimes", "node"]
+    if client:
+        cmd += ["--extractor-args", f"youtube:player_client={client}"]
+    cmd.append(url)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=420)
+    except subprocess.TimeoutExpired:
+        return [], "timeout"
+    log(f"yt-dlp mp3 rc={p.returncode} client={client or 'default'} "
+        f"err={(p.stderr or '')[-200:]}")
+    files = [os.path.join(td, f) for f in os.listdir(td)
+             if f.lower().endswith(".mp3") and os.path.getsize(os.path.join(td, f)) > 0]
+    return files, (p.stderr or "")
+
+def download_and_send(chat_id, url, quality):
+    """quality: 360/480/720/1080 ya 'mp3'. Download karke bhej do."""
+    ig = IG_RE.search(url)
+    log(f"download start chat={chat_id} quality={quality} url={url}")
+    api("sendMessage", {"chat_id": chat_id,
+                        "text": f"⏳ {'MP3' if quality == 'mp3' else str(quality) + 'p'} "
+                                "download ho raha hai, thoda ruko..."})
+    with tempfile.TemporaryDirectory() as td:
+        if quality == "mp3":
+            clients = YT_CLIENTS if YT_RE.search(url) else [None]
+            for client in clients:
+                files, err = ytdlp_audio(url, td, client=client)
+                for f in files:
+                    if os.path.getsize(f) <= 49 * 1024 * 1024:
+                        try:
+                            r = send_audio(chat_id, f)
+                            log(f"mp3 sent chat={chat_id} size={os.path.getsize(f)} ok={r.get('ok')}")
+                            if r.get("ok"):
+                                return
+                        except Exception as e:
+                            log("send_audio error", e)
+            api("sendMessage", {"chat_id": chat_id, "text":
+                "❌ MP3 download nahi ho paya. Dobara try karo."})
+            return
+        fmt = quality_fmt(int(quality))
+        if ig:
+            attempts = [(None, fmt, None),
+                        (MOBILE_UA, "b[ext=mp4]/bv*+ba/b", None),
+                        (DESKTOP_UA, "best[ext=mp4]/best", None)]
+        elif YT_RE.search(url):
+            attempts = [(None, fmt, c) for c in YT_CLIENTS]
+        else:
+            attempts = [(None, fmt, None)]
+        for ua, f2, client in attempts:
+            files, err = ytdlp_video(url, td, ua=ua, fmt=f2, client=client)
+            if files and send_media(chat_id, files,
+                                    caption=f"✅ {quality}p downloaded by @Otppanalrishubot"):
+                return
+            if "no video in this post" in err.lower():
+                break
+        if ig:
+            files = gallery_dl(url, td)
+            if files and send_media(chat_id, files):
+                return
+            files = instagram_photo(url, td)
+            if files and send_media(chat_id, files,
+                                    caption="📸 Photo downloaded by @Otppanalrishubot"):
+                return
+        api("sendMessage", {"chat_id": chat_id, "text":
+            "❌ Ye link download nahi ho paya. Chhoti quality try karo, "
+            "ya link dobara bhejo. (Video 49MB se bada/private ho sakta hai.)"})
+
+def handle_callback(cq):
+    data = cq.get("data") or ""
+    chat_id = ((cq.get("message") or {}).get("chat") or {}).get("id")
+    try:
+        api("answerCallbackQuery", {"callback_query_id": cq["id"]})
+    except Exception:
+        pass
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "dl" or not chat_id:
+        return
+    url = PENDING.get(parts[1])
+    if not url:
+        api("sendMessage", {"chat_id": chat_id, "text":
+            "Ye button purana ho gaya hai. Link dobara bhejo."})
+        return
+    quality = "mp3" if parts[2] == "mp3" else int(parts[2])
+    download_and_send(chat_id, url, quality)
+
 
 def handle(msg):
     chat_id = msg["chat"]["id"]
@@ -287,38 +425,27 @@ def handle(msg):
     if ig:  # query (?stkn=...) hata kar saaf link
         kind = "reel" if "/reel" in url else "p"
         url = f"https://www.instagram.com/{kind}/{ig.group(1)}/"
-    log(f"download start chat={chat_id} url={url}")
+    heights = probe_heights(url)
+    if ig and not heights:
+        download_and_send(chat_id, url, 720)  # photo post ho sakta hai
+        return
+    avail = [q for q in QUALITIES if not heights or max(heights) >= q - 60] or [360]
+    token = uuid.uuid4().hex[:10]
+    PENDING[token] = url
+    if len(PENDING) > 200:
+        PENDING.pop(next(iter(PENDING)))
+    rows, row = [], []
+    for q in avail:
+        row.append({"text": f"🎬 {q}p", "callback_data": f"dl:{token}:{q}"})
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    rows.append([{"text": "🎵 MP3 Audio", "callback_data": f"dl:{token}:mp3"}])
     api("sendMessage", {"chat_id": chat_id,
-                        "text": "⏳ Download ho raha hai, thoda ruko..."})
-    with tempfile.TemporaryDirectory() as td:
-        base_fmt = VIDEO_FMT if HAS_FFMPEG else VIDEO_FMT_NO_FFMPEG
-        if ig:
-            attempts = [(None, base_fmt, None),
-                        (MOBILE_UA, "b[ext=mp4]/bv*+ba/b" if HAS_FFMPEG
-                         else "b[ext=mp4]/best", None),
-                        (DESKTOP_UA, "best[ext=mp4]/best", None)]
-        elif YT_RE.search(url):
-            attempts = [(None, base_fmt, c) for c in YT_CLIENTS]
-        else:
-            attempts = [(None, base_fmt, None)]
-        for ua, fmt, client in attempts:
-            files, err = ytdlp_video(url, td, ua=ua, fmt=fmt, client=client)
-            if files and send_media(chat_id, files):
-                return
-            if "no video in this post" in err.lower():
-                break  # photo post hai, video retry bekaar
-        if ig:
-            files = gallery_dl(url, td)
-            if files and send_media(chat_id, files):
-                return
-            files = instagram_photo(url, td)
-            if files and send_media(
-                    chat_id, files,
-                    caption="📸 Photo downloaded by @Otppanalrishubot"):
-                return
-        api("sendMessage", {"chat_id": chat_id, "text":
-            "❌ Ye link download nahi ho paya. Link sahi hai to dobara try karo, "
-            "ya post private/bahut bada ho sakta hai."})
+                        "text": "Quality chuno 👇 (badi quality = badi file, "
+                                "Telegram limit 49MB hai)",
+                        "reply_markup": {"inline_keyboard": rows}})
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -365,12 +492,53 @@ def save_offset(offset):
         pass  # offset file ke bina bhi bot chalta hai
 
 
+def _safe(fn, arg):
+    try:
+        fn(arg)
+    except Exception as e:
+        log("handle error", e)
+
+
+# ---- bgutil PO Token provider (GitHub: Brainicism/bgutil-ytdlp-pot-provider) ----
+# YouTube datacenter IP par bot-check deta hai; PO token se traffic
+# legitimate lagta hai. Server background mein banta/chalta hai (port 4416,
+# sirf localhost), yt-dlp plugin (requirements mein) khud use kar leta hai.
+BGUTIL_DIR = "/tmp/bgutil-ytdlp-pot-provider"
+BGUTIL_VERSION = "2.0.2"
+
+def start_bgutil():
+    def run():
+        try:
+            server = os.path.join(BGUTIL_DIR, "server")
+            if not os.path.exists(os.path.join(server, "build", "main.js")):
+                log("bgutil provider setup shuru (clone + npm ci + tsc)...")
+                subprocess.run(["git", "clone", "--single-branch", "--branch",
+                                BGUTIL_VERSION, "--depth", "1",
+                                "https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git",
+                                BGUTIL_DIR], capture_output=True, text=True, timeout=300)
+                subprocess.run(["npm", "ci"], cwd=server, capture_output=True,
+                               text=True, timeout=900)
+                subprocess.run(["npx", "tsc"], cwd=server, capture_output=True,
+                               text=True, timeout=300)
+            if os.path.exists(os.path.join(server, "build", "main.js")):
+                log("bgutil PO token server port 4416 par shuru")
+                subprocess.run(["node", "build/main.js", "--port", "4416"],
+                               cwd=server, capture_output=True, text=True)
+                log("bgutil server band ho gaya")
+            else:
+                log("bgutil setup fail, bina PO token ke chalega")
+        except Exception as e:
+            log("bgutil error", type(e).__name__, e)
+    threading.Thread(target=run, daemon=True).start()
+
+
 def main():
     if not BOT_TOKEN:
         log("ERROR: BOT_TOKEN environment variable nahi mila. "
             "Railway -> service -> Variables mein BOT_TOKEN daalo.")
         sys.exit(1)
     start_health_server()
+    start_bgutil()
     offset = load_offset()
     log(f"downloader bot started, offset={offset} "
         f"ffmpeg={HAS_FFMPEG} node={HAS_NODE}")
@@ -378,24 +546,20 @@ def main():
         try:
             r = api("getUpdates",
                     {"offset": offset, "timeout": 25,
-                     "allowed_updates": ["message", "edited_message"]},
+                     "allowed_updates": ["message", "edited_message", "callback_query"]},
                     timeout=40)
             for u in r.get("result", []):
+                cq = u.get("callback_query")
+                if cq:
+                    threading.Thread(target=_safe, args=(handle_callback, cq),
+                                     daemon=True).start()
                 msg = u.get("message") or u.get("edited_message")
                 if msg:
                     log(f"update {u['update_id']} "
                         f"chat={msg.get('chat', {}).get('id')} "
                         f"text={(msg.get('text') or '')[:80]!r}")
-                    try:
-                        handle(msg)
-                    except Exception as e:
-                        log("handle error", e)
-                        try:
-                            api("sendMessage",
-                                {"chat_id": msg["chat"]["id"], "text":
-                                 "❌ Kuch dikkat aa gayi. Dobara link bhejo."})
-                        except Exception:
-                            pass
+                    threading.Thread(target=_safe, args=(handle, msg),
+                                     daemon=True).start()
                 # Offset handle ke BAAD: restart beech mein ho to update
                 # dobara milega, khoyega nahi (at-least-once).
                 offset = u["update_id"] + 1
