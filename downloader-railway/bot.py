@@ -508,6 +508,35 @@ def _safe(fn, arg):
 BGUTIL_DIR = "/tmp/bgutil-ytdlp-pot-provider"
 BGUTIL_VERSION = "2.0.2"
 
+def ensure_new_node():
+    """System node (22.10) bgutil ke jsdom ke liye purana hai (ESM require
+    error). Naya Node 22 LTS tarball /tmp mein download karke use karo."""
+    dest = "/tmp/node22"
+    node = os.path.join(dest, "bin", "node")
+    if os.path.exists(node):
+        return node
+    try:
+        import tarfile
+        url = "https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz"
+        log("naya Node download ho raha hai...")
+        data = urllib.request.urlopen(url, timeout=180).read()
+        with open("/tmp/node.tar.xz", "wb") as fh:
+            fh.write(data)
+        os.makedirs(dest, exist_ok=True)
+        with tarfile.open("/tmp/node.tar.xz") as tf:
+            for member in tf.getmembers():
+                parts = member.name.split("/", 1)
+                if len(parts) == 2 and parts[1]:
+                    member.name = parts[1]
+                    tf.extract(member, dest)
+        os.chmod(node, 0o755)
+        log("naya Node ready:", node)
+        return node
+    except Exception as e:
+        log("Node download fail, system node use hoga:", type(e).__name__, e)
+        return "node"
+
+
 def start_bgutil():
     def run():
         try:
@@ -527,8 +556,9 @@ def start_bgutil():
                 log("bgutil tsc rc=", r.returncode,
                     (r.stderr or r.stdout or "")[-300:] if r.returncode else "")
             if os.path.exists(os.path.join(server, "build", "main.js")):
-                log("bgutil PO token server port 4416 par shuru")
-                r = subprocess.run(["node", "build/main.js", "--port", "4416"],
+                node = ensure_new_node()
+                log("bgutil PO token server port 4416 par shuru, node=", node)
+                r = subprocess.run([node, "build/main.js", "--port", "4416"],
                                    cwd=server, capture_output=True, text=True)
                 log("bgutil server band ho gaya rc=", r.returncode,
                     "err=", (r.stderr or r.stdout or "")[-500:])
