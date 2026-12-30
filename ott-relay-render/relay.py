@@ -139,14 +139,20 @@ def telegram_call(bot, method, params, timeout=30):
     return data
 
 
-def send_telegram(bot, text, chat_id=ROY_CHAT_ID, reply_to=None, buttons=None):
+def send_telegram(bot, text, chat_id=ROY_CHAT_ID, reply_to=None, buttons=None,
+                  reply_markup=None):
     """Message bhejo, Telegram ka result dict (message_id ke saath) wapas do.
     reply_to wala message mil na paye (delete ho gaya ho) to bina reply ke
-    dobara bhejo, taaki message kho na jaye."""
+    dobara bhejo, taaki message kho na jaye.
+    buttons = inline keyboard ke rows (shorthand); reply_markup = poora
+    markup dict seedha (jaise neeche wala reply keyboard menu). Dono diye
+    jayein to reply_markup chalega."""
     params = {"chat_id": chat_id, "text": text}
     if reply_to:
         params["reply_to_message_id"] = reply_to
-    if buttons:
+    if reply_markup:
+        params["reply_markup"] = reply_markup
+    elif buttons:
         params["reply_markup"] = {"inline_keyboard": buttons}
     try:
         return telegram_call(bot, "sendMessage", params).get("result") or {}
@@ -534,10 +540,32 @@ def admin_api(secret, method, path, body=None, timeout=70):
         raise AdminApiError(message or "Server ne error diya (%s)." % err.code)
 
 
+# Neeche wala button menu (reply keyboard) — sirf Roy ko /start, /help ya
+# /menu par milta hai. Button dabane par Telegram wahi label text bhejta
+# hai, isliye label ko uske command se jod kar rakha hai.
+ADMIN_MENU_BUTTONS = {
+    "📦 Stock": "/stock",
+    "🧾 Orders": "/orders",
+    "📅 Aaj": "/aaj",
+    "🖥️ Server": "/server",
+    "⏳ Pending": "/pending",
+    "❓ Help": "/help",
+}
+ADMIN_MENU_KEYBOARD = {
+    "keyboard": [
+        [{"text": "📦 Stock"}, {"text": "🧾 Orders"}],
+        [{"text": "📅 Aaj"}, {"text": "🖥️ Server"}],
+        [{"text": "⏳ Pending"}, {"text": "❓ Help"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+
 ADMIN_HELP = (
     "🛠️ OTT MARKET Admin Bot\n"
     "━━━━━━━━━━━━━━\n"
     "📊 Dekho:\n"
+    "/menu — neeche wala button menu dikhao\n"
     "/aaj — aaj ka overview (orders, kamai, kam stock)\n"
     "/orders — taaza 10 orders\n"
     "/stock — saare products ka price + stock\n"
@@ -859,7 +887,8 @@ def _add_product(api_fn, arg):
 def handle_admin_update(update, send_fn, api_fn, now=None):
     """OTP bot par aaya ek update handle karo. Sirf Roy ke private command
     chalte hain; ajnabi/group ko bilkul jawab nahi jata.
-    send_fn(chat_id, text, reply_to=None), api_fn(method, path, body=None)."""
+    send_fn(chat_id, text, reply_to=None, reply_markup=None),
+    api_fn(method, path, body=None)."""
     global _pending_delete, _admin_rate_warned_at
     now = time.time() if now is None else now
     msg = update.get("message") or {}
@@ -879,14 +908,19 @@ def handle_admin_update(update, send_fn, api_fn, now=None):
             send_fn(ROY_CHAT_ID, "⏳ Bahut saare command ho gaye. Ek minute ruk kar bhejo.", None)
         return
 
+    # Button menu ka label aaya ho to use uske command jaisa hi chalao
+    # (rate limit upar lag chuka hai, button tap bhi command hi gina jayega)
+    text = ADMIN_MENU_BUTTONS.get(text, text)
+
     # Command aur uska argument alag karo; /help@botname wala roop bhi chalega
     parts = text.split(None, 1)
     command = parts[0].lower().split("@")[0]
     arg = parts[1].strip() if len(parts) > 1 else ""
 
     try:
-        if command in ("/start", "/help"):
-            send_fn(ROY_CHAT_ID, ADMIN_HELP, None)
+        if command in ("/start", "/help", "/menu"):
+            send_fn(ROY_CHAT_ID, ADMIN_HELP, None,
+                    reply_markup=ADMIN_MENU_KEYBOARD)
 
         elif command == "/aaj":
             data = api_fn("GET", "/api/admin/relay/overview")
@@ -1022,8 +1056,9 @@ def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
     purane update ignore, restart par command dobara nahi chalega."""
     state.setdefault("admin_offset", None)
     if send_fn is None:
-        def send_fn(chat_id, text, reply_to=None):
-            result = send_telegram(helper, text, chat_id=chat_id, reply_to=reply_to)
+        def send_fn(chat_id, text, reply_to=None, reply_markup=None):
+            result = send_telegram(helper, text, chat_id=chat_id,
+                                   reply_to=reply_to, reply_markup=reply_markup)
             return {"message_id": result.get("message_id"),
                     "chat_id": (result.get("chat") or {}).get("id")}
     if api_fn is None:

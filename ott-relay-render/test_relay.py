@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Stub tests for Render relay. Koi asal Telegram/store call nahi hota:
+telegram_call, fetch_pending aur ack_pending nakli (stub) hain.
+Chalao: python3 test_relay.py
+"""
+import json
+import os
+import sys
+import tempfile
+import urllib.request
+
+os.environ.setdefault("STORE_URL", "https://example.invalid")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import relay
+
+PASS = 0
+FAIL = 0
+
+
+def check(name, cond):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print("PASS", name)
+    else:
+        FAIL += 1
+        print("FAIL", name)
+
+
+# ---- Nakli Telegram ----
+sent = []          # (bot, chat_id, text, buttons)
+_next_mid = [100]
+
+
+def fake_telegram_call(bot, method, params):
+    if method == "sendMessage":
+        _next_mid[0] += 1
+        sent.append((bot, params.get("chat_id"), params.get("text", ""),
+                     params.get("reply_markup")))
+        return {"ok": True, "result": {"message_id": _next_mid[0],
+                                       "chat": {"id": params.get("chat_id")}}}
+    if method == "getUpdates":
+        return {"ok": True, "result": []}
+    raise AssertionError(method)
+
+
+relay.telegram_call = fake_telegram_call
+
+acks = []
+relay.ack_pending = lambda secret, path, ids, timeout=30: acks.append((path, list(ids)))
+
+tmp = tempfile.mkdtemp()
+state_path = os.path.join(tmp, "relay-state.json")
+
+# ---- 1. Env validation (fail-closed, value kabhi nahi) ----
+for name in relay.REQUIRED_ENV:
+    os.environ.pop(name, None)
+check("missing_env sab naam deta hai",
+      set(relay.missing_env()) == set(relay.REQUIRED_ENV))
+check("main bina env ke band (return 1)", relay.main() == 1)
+os.environ.update({
+    "OTP_BOT_TOKEN": "111:FAKE-OTP", "ORDER_BOT_TOKEN": "222:FAKE-ORDER",
+    "ADMIN_OTP_RELAY_SECRET": "fake-secret", "STORE_URL": "https://example.invalid/",
+})
+check("env set hone par missing khali", relay.missing_env() == [])
+check("store_url trailing slash hatata hai",
+      relay.store_url() == "https://example.invalid")
+check("token bot ke hisaab se", relay.bot_token(relay.OTP_BOT) == "111:FAKE-OTP"
+      and relay.bot_token(relay.ORDER_BOT) == "222:FAKE-ORDER")
+
+# ---- 2. telegram_call asal URL/env token use karta hai (urlopen stub) ----
+real_telegram_call = relay.__dict__["telegram_call"]
+# upar stub laga hai; asal function module se dobara lo
+import importlib
+spec = importlib.util.spec_from_file_location(
+    "relay_real", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relay.py"))
+relay_real = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relay_real)
+captured = {}
+
+
+class FakeResp:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return json.dumps({"ok": True, "result": {"message_id": 1}}).encode()
+
+
+def fake_urlopen(req, timeout=30):
+    captured["url"] = req.full_url
+    captured["body"] = json.loads(req.data.decode())
+    return FakeResp()
+
+
+_real_urlopen = urllib.request.urlopen
+relay_real.urllib.request.urlopen = fake_urlopen
+relay_real.telegram_call(relay_real.ORDER_BOT, "sendMessage",
+                         {"chat_id": 5, "text": "hi"})
+urllib.request.urlopen = _real_urlopen
+check("telegram_call order bot token wala URL",
+      captured["url"] == "https://api.telegram.org/bot222:FAKE-ORDER/sendMessage")
+check("telegram_call JSON body", captured["body"] == {"chat_id": 5, "text": "hi"})
+os.environ.pop("OTP_BOT_TOKEN")
+try:
+    relay_real.telegram_call(relay_real.OTP_BOT, "sendMessage", {})
+    check("token missing par error", False)
+except RuntimeError as err:
+    check("token missing par error, value leak nahi",
+          "OTP_BOT_TOKEN" in str(err) and "FAKE" not in str(err))
+os.environ["OTP_BOT_TOKEN"] = "111:FAKE-OTP"
+
+# ---- 3. OTP delivery + ack + dedupe ----
+state = relay.empty_state()
+relay.fetch_pending = lambda secret, path, timeout: {
+    "pending": [{"challengeId": "ch1", "otp": "123456"}]}
+sent.clear(); acks.clear()
+relay.poll_otp_once("fake-secret", state, state_path)
+check("OTP Roy ko OTP bot se gaya",
+      len(sent) == 1 and sent[0][0] == relay.OTP_BOT
+      and sent[0][1] == relay.ROY_CHAT_ID and "123456" in sent[0][2])
+check("OTP ack gaya", acks == [("/api/admin/otp/ack", ["ch1"])])
+sent.clear(); acks.clear()
+relay.poll_otp_once("fake-secret", state, state_path)  # wahi entry dobara
+check("OTP duplicate nahi gaya, sirf ack",
+      sent == [] and acks == [("/api/admin/otp/ack", ["ch1"])])
+
+# ---- 4. Order bill + WhatsApp button + mapping + ack ----
+bill = {"id": "n1", "orderId": "OMTEST123456", "contact": "+919876543210",
+        "text": "🧾 Naya Order\nOrder ID: OMTEST123456\nContact: +919876543210"}
+relay.fetch_pending = lambda secret, path, timeout: {"pending": [bill]}
+sent.clear(); acks.clear()
+relay.poll_notify_once("fake-secret", state, state_path)
+check("bill Roy ko order bot se gaya",
+      len(sent) == 1 and sent[0][0] == relay.ORDER_BOT
+      and sent[0][1] == relay.ROY_CHAT_ID)
+markup = sent[0][3] or {}
+btn_url = markup["inline_keyboard"][0][0]["url"]
+check("WhatsApp button wa.me par", btn_url.startswith("https://wa.me/919876543210?text="))
+check("bill ack gaya", acks == [("/api/admin/notify/ack", ["n1"])])
+bill_mid = [k for k, v in state["bills"].items()
+            if v["orderId"] == "OMTEST123456"][0]
+check("bill mapping save hui", bill_mid.isdigit())
+sent.clear(); acks.clear()
+relay.poll_notify_once("fake-secret", state, state_path)
+check("bill duplicate nahi gaya, sirf ack",
+      sent == [] and acks == [("/api/admin/notify/ack", ["n1"])])
+
+# ---- 5. Anonymous relay chat ----
+def send_fn(chat_id, text, reply_to=None):
+    _next_mid[0] += 1
+    sent.append(("order", chat_id, text, None))
+    return {"message_id": _next_mid[0], "chat_id": chat_id}
+
+
+# Customer /start se judta hai
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 1, "chat": {"id": 555, "type": "private"},
+    "from": {"id": 555}, "text": "/start order_OMTEST123456"}}, state, send_fn)
+check("customer jud gaya",
+      state["orders"]["OMTEST123456"]["customer_chat_id"] == 555)
+check("customer ko confirmation, Roy ki pehchan nahi",
+      any(c == 555 and "Order mil gaya" in t for _, c, t, _ in sent)
+      and all("7756901807" not in t for _, _, t, _ in sent))
+# Dusra chat hijack nahi kar sakta
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 2, "chat": {"id": 999, "type": "private"},
+    "from": {"id": 999}, "text": "/start order_OMTEST123456"}}, state, send_fn)
+check("hijack roka gaya",
+      state["orders"]["OMTEST123456"]["customer_chat_id"] == 555)
+# Roy bill par reply kare -> sirf customer ko
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 3, "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+    "from": {"id": relay.ROY_CHAT_ID}, "text": "Delivery ho gayi",
+    "reply_to_message": {"message_id": int(bill_mid)}}}, state, send_fn)
+check("Roy ka jawab sirf customer ko",
+      any(c == 555 and "Delivery ho gayi" in t for _, c, t, _ in sent))
+# Ajnabi reply se customer ko kuch nahi
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 4, "chat": {"id": 999, "type": "private"},
+    "from": {"id": 999}, "text": "spam",
+    "reply_to_message": {"message_id": int(bill_mid)}}}, state, send_fn)
+check("ajnabi se customer ko kuch nahi",
+      all(c != 555 for _, c, _, _ in sent))
+# Customer message Roy ko forward, pehchan bina
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 5, "chat": {"id": 555, "type": "private"},
+    "from": {"id": 555, "username": "secretuser"}, "text": "Kab milega?"}},
+    state, send_fn)
+check("customer message Roy ko, username bina",
+      any(c == relay.ROY_CHAT_ID and "Kab milega?" in t for _, c, t, _ in sent)
+      and all("secretuser" not in t for _, _, t, _ in sent))
+
+# ---- 6. Admin bot: Roy-only gate ----
+admin_sent = []
+api_calls = []
+
+
+def admin_send(chat_id, text, reply_to=None, reply_markup=None):
+    admin_sent.append((chat_id, text, reply_markup))
+    return {"message_id": 1, "chat_id": chat_id}
+
+
+def admin_api(method, path, body=None):
+    api_calls.append((method, path, body))
+    return {"products": [], "orders": []}
+
+
+relay.handle_admin_update({"message": {
+    "chat": {"id": 999, "type": "private"}, "from": {"id": 999},
+    "text": "/stock"}}, admin_send, admin_api)
+check("ajnabi admin command par chup", admin_sent == [] and api_calls == [])
+relay.handle_admin_update({"message": {
+    "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+    "from": {"id": relay.ROY_CHAT_ID}, "text": "/help"}}, admin_send, admin_api)
+check("Roy ko /help mila",
+      len(admin_sent) == 1 and "Admin Bot" in admin_sent[0][1])
+admin_sent.clear()
+relay.handle_admin_update({"message": {
+    "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+    "from": {"id": relay.ROY_CHAT_ID}, "text": "/stock"}}, admin_send, admin_api)
+check("Roy /stock chala", api_calls and api_calls[-1][1] == "/api/admin/relay/products")
+
+# ---- 6b. Admin bot button menu (reply keyboard) ----
+def roy_admin(text):
+    admin_sent.clear(); api_calls.clear()
+    relay.handle_admin_update({"message": {
+        "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+        "from": {"id": relay.ROY_CHAT_ID}, "text": text}}, admin_send, admin_api)
+
+
+expected_keyboard = {
+    "keyboard": [
+        [{"text": "📦 Stock"}, {"text": "🧾 Orders"}],
+        [{"text": "📅 Aaj"}, {"text": "🖥️ Server"}],
+        [{"text": "⏳ Pending"}, {"text": "❓ Help"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+for cmd in ("/start", "/help", "/menu"):
+    roy_admin(cmd)
+    check("%s par button menu keyboard" % cmd,
+          len(admin_sent) == 1 and admin_sent[0][2] == expected_keyboard)
+check("help mein /menu likha hai", "/menu" in relay.ADMIN_HELP)
+# Ajnabi ko menu/button par bhi kuch nahi (keyboard bhi nahi)
+admin_sent.clear(); api_calls.clear()
+for text in ("/menu", "📦 Stock"):
+    relay.handle_admin_update({"message": {
+        "chat": {"id": 999, "type": "private"}, "from": {"id": 999},
+        "text": text}}, admin_send, admin_api)
+check("ajnabi ko menu/keyboard nahi", admin_sent == [] and api_calls == [])
+# Button label = uska command
+for label, path in (("📦 Stock", "/api/admin/relay/products"),
+                    ("🧾 Orders", "/api/admin/relay/orders?limit=10"),
+                    ("📅 Aaj", "/api/admin/relay/overview"),
+                    ("🖥️ Server", "/api/admin/relay/server")):
+    roy_admin(label)
+    check("button %s -> %s" % (label, path),
+          len(admin_sent) == 1 and api_calls and api_calls[-1][1] == path)
+roy_admin("⏳ Pending")  # /pending bina order id ke: usage prompt, api call nahi
+check("button ⏳ Pending -> /pending prompt",
+      len(admin_sent) == 1 and "/pending OMxxxx" in admin_sent[0][1]
+      and api_calls == [])
+roy_admin("❓ Help")
+check("button ❓ Help -> help + keyboard",
+      len(admin_sent) == 1 and "Admin Bot" in admin_sent[0][1]
+      and admin_sent[0][2] == expected_keyboard)
+# send_telegram reply_markup seedha payload mein jata hai
+sent.clear()
+relay.send_telegram(relay.OTP_BOT, "menu", reply_markup=expected_keyboard)
+check("send_telegram reply_markup payload", sent[-1][3] == expected_keyboard)
+
+# ---- 7. State atomic save/load ----
+relay.save_state(state, state_path)
+check("state file bani, tmp nahi bacha",
+      os.path.exists(state_path) and not os.path.exists(state_path + ".tmp"))
+loaded = relay.load_state(state_path)
+check("state load: order + dedupe yaad",
+      "OMTEST123456" in loaded["orders"] and "n1" in loaded["sent_notifications"])
+check("state file permission 600",
+      oct(os.stat(state_path).st_mode)[-3:] == "600")
+
+# ---- 8. Health server ----
+server = relay.start_health_server(port=0)
+port = server.server_address[1]
+with urllib.request.urlopen("http://127.0.0.1:%d/healthz" % port, timeout=5) as resp:
+    check("healthz ok", resp.status == 200 and resp.read() == b"ok")
+try:
+    urllib.request.urlopen("http://127.0.0.1:%d/secret" % port, timeout=5)
+    check("health server dusra path 404", False)
+except urllib.error.HTTPError as err:
+    check("health server dusra path 404", err.code == 404)
+server.shutdown()
+
+print("\n%d pass, %d fail" % (PASS, FAIL))
+sys.exit(1 if FAIL else 0)
