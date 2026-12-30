@@ -9,6 +9,7 @@ for (const [id, qty] of Object.entries(cart)) {
   else cart[id] = Math.min(5, cleanQty);
 }
 let activeCategory = 'All';
+let productsLoaded = false; // true once products have loaded at least once
 let storeConfig = { telegramPaymentEnabled: false, telegramBotUsername: '', orderBotUsername: 'Ottmarketorderbot' };
 // Order relay bot: server config (ORDER_BOT_USERNAME) se aata hai,
 // config load na ho to yahi default chalega.
@@ -68,6 +69,7 @@ async function loadStore() {
     if (!productsRes.ok) throw new Error('products load fail');
     const data = await productsRes.json();
     products = Array.isArray(data.products) ? data.products : [];
+    productsLoaded = true;
   } catch {
     grid.innerHTML = '<p class="empty">Could not load products. Please refresh the page.</p>';
     return;
@@ -111,7 +113,9 @@ function bannerSlide({ cls, tag, title, sub, logos, category, search }) {
     <div class="offer-logos">${logoHtml}</div>
   </div>`;
 }
-function renderBanner() {
+// keepSlide=true keeps the current offer slide (used by auto-refresh,
+// so the banner does not jump back to the first slide).
+function renderBanner(keepSlide) {
   const track = document.getElementById('offerTrack');
   const dots = document.getElementById('offerDots');
   if (!track) return;
@@ -172,9 +176,9 @@ function renderBanner() {
   track.innerHTML = slides.join('');
   applyColors(track);
   bannerCount = slides.length;
-  bannerIndex = 0;
+  bannerIndex = keepSlide ? Math.min(bannerIndex, slides.length - 1) : 0;
   dots.innerHTML = slides.map((_, i) =>
-    `<button type="button" data-dot="${i}" class="${i === 0 ? 'active' : ''}" aria-label="Offer ${i + 1}"></button>`).join('');
+    `<button type="button" data-dot="${i}" class="${i === bannerIndex ? 'active' : ''}" aria-label="Offer ${i + 1}"></button>`).join('');
   updateBanner();
   startBannerAuto();
 }
@@ -547,18 +551,11 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     saveCart();
     e.target.reset();
     setContactMode('mobile');
-    // Stock turant refresh karo, warna card par purana stock dikhta rahega
+    // Refresh stock right away, or the cards will keep showing old stock.
     try {
       const fresh = await (await fetch('/api/products')).json();
-      if (Array.isArray(fresh.products)) {
-        products = fresh.products;
-        renderBanner();
-        renderHero();
-        renderFilters();
-        renderProducts();
-        renderCart();
-      }
-    } catch { /* order ho gaya hai, refresh fail ho to koi baat nahi */ }
+      if (Array.isArray(fresh.products)) applyFreshProducts(fresh.products);
+    } catch { /* order is done, a failed refresh is not a problem */ }
   } catch (err) {
     result.innerHTML = `<p class="empty">❌ ${esc(err.message)}</p>`;
   } finally {
@@ -567,4 +564,76 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
   }
 });
 
+// ---------- Auto-refresh product data ----------
+// Every 15 seconds, check /api/products again. If price or stock changed
+// (for example from the admin bot or admin panel), update the page in
+// place — no manual refresh, no full page reload.
+// Only the banner, hero cards, filters, product grid and cart items are
+// re-rendered. The search box, checkout form inputs, cart drawer and
+// scroll position are never touched, and the selected category and
+// search text stay as they are (renderProducts reads them again).
+// Cart prices always come from the latest product data, and pruneCart()
+// removes out-of-stock or deleted items and caps quantity to stock.
+const PRODUCT_POLL_MS = 15000;
+let productPollTimer = null;
+let productRefreshInFlight = false;
+
+// A short fingerprint of everything the page shows for a product.
+// If the fingerprint is the same, nothing on the page needs to change.
+function productsFingerprint(list) {
+  return JSON.stringify(list.map((p) => [
+    p.id, p.name, p.plan, p.category, p.desc, p.price, p.mrp,
+    p.stock, p.badge, p.logo, p.color, p.letter
+  ]));
+}
+
+// Use new product data if it is different from what is on the page.
+// Returns true if the page was updated.
+function applyFreshProducts(freshProducts) {
+  if (productsLoaded && productsFingerprint(freshProducts) === productsFingerprint(products)) {
+    return false; // nothing changed, leave the page exactly as it is
+  }
+  products = freshProducts;
+  productsLoaded = true;
+  pruneCart();
+  renderBanner(true); // keep the current offer slide
+  renderHero();
+  renderFilters(); // keeps the selected category, unless it no longer exists
+  renderProducts(); // keeps the search text and category filter
+  renderCart(); // new prices; out-of-stock items already pruned above
+  return true;
+}
+
+async function refreshProducts() {
+  if (productRefreshInFlight || document.visibilityState !== 'visible') return;
+  productRefreshInFlight = true;
+  try {
+    const res = await fetch('/api/products');
+    if (!res.ok) return; // keep showing current data, try again next poll
+    const data = await res.json();
+    if (Array.isArray(data.products)) applyFreshProducts(data.products);
+  } catch { /* network problem: keep current data, retry on next poll */ }
+  finally { productRefreshInFlight = false; }
+}
+
+function startProductPolling() {
+  stopProductPolling();
+  if (document.visibilityState !== 'visible') return; // paused while tab is hidden
+  productPollTimer = setInterval(refreshProducts, PRODUCT_POLL_MS);
+}
+function stopProductPolling() {
+  if (productPollTimer) { clearInterval(productPollTimer); productPollTimer = null; }
+}
+// Pause polling while the tab is hidden. When the user comes back,
+// fetch right away so prices/stock are fresh, then restart the timer.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    refreshProducts();
+    startProductPolling();
+  } else {
+    stopProductPolling();
+  }
+});
+
 loadStore();
+startProductPolling();
