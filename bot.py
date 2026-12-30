@@ -64,7 +64,7 @@ def poll():
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+        self.send_response(200); self.end_headers(); self.wfile.write(b"news-only")
     def log_message(self, *a): pass
 
 if __name__ == "__main__":
