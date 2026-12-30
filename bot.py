@@ -5,7 +5,8 @@ Jo bhi bot par /start bhejega wo subscriber ban jayega aur use OTT offers +
 India + world news broadcast hogi. /stop se subscription band. Owner
 (OWNER_ID) hamesha default subscriber rehta hai.
 """
-import json, os, re, threading, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import json, os, re, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -30,7 +31,131 @@ NEWS_FEEDS = [
  "https://news.google.com/rss/search?q=world+breaking+news&hl=en-US&gl=US&ceid=US:en",
  "https://news.google.com/rss/search?q=BBC+OR+Reuters+OR+Al+Jazeera+world+news&hl=en-US&gl=US&ceid=US:en",
 ]
-seen = set()
+# Spam rokne ke liye: har 15 minute mein check, ek baar mein max 3 khabar
+# (OTT offers pehle), aur ek hi khabar alag source/link se dobara nahi.
+CHECK_INTERVAL_SECONDS = 900
+MAX_ITEMS_PER_CYCLE = 3
+SEEN_MAX = 2000
+
+# --- Dedupe ------------------------------------------------------------------
+# Sirf link se dedupe kaafi nahi tha: wahi khabar dusre channel ke link se
+# phir aa jati thi. Isliye title ka normalized fingerprint bhi yaad rakhte
+# hain - lowercase, punctuation/source ka naam/faltu shabd hatakar. Dono
+# seen list OrderedDict hain taaki SEEN_MAX se zyada hone par sabse purani
+# entries ud jayein aur memory bina ruke na badhe.
+_seen_links = OrderedDict()
+_seen_fingerprints = OrderedDict()
+
+_STOPWORDS = {
+    # English ke jodne wale / faltu shabd
+    "a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "at",
+    "by", "with", "from", "as", "is", "are", "was", "were", "be", "been",
+    "being", "will", "would", "can", "could", "has", "have", "had", "do",
+    "does", "did", "this", "that", "these", "those", "it", "its", "he",
+    "she", "they", "we", "you", "his", "her", "their", "our", "your",
+    "than", "then", "there", "here", "what", "when", "where", "who",
+    "whom", "how", "why", "all", "any", "other", "some", "such", "only",
+    "own", "same", "so", "too", "very", "just", "breaking", "live",
+    "latest", "update", "updates", "news", "watch", "video", "videos",
+    "photo", "photos", "exclusive", "says", "said", "report", "reports",
+    "reported", "according", "source", "sources", "new",
+    # Hindi (Roman) ke jodne wale shabd
+    "hai", "hain", "ka", "ki", "ke", "mein", "me", "par", "aur", "se",
+    "ko", "ne", "bhi", "ye", "yeh", "wo", "woh", "us", "ek", "liye",
+    "gaya", "gayi", "gaye", "raha", "rahi", "rahe", "hoga", "hogi",
+    "honge", "tha", "thi", "kar", "karke", "kiya", "hua", "hui",
+    # Hindi (Devanagari) ke jodne wale shabd
+    "है", "हैं", "का", "की", "के", "में", "पर", "और", "से", "को", "ने",
+    "भी", "ये", "यह", "वो", "वह", "इस", "उस", "एक", "लिए", "गया", "गई",
+    "गए", "रहा", "रही", "रहे", "होगा", "होगी", "होंगे", "था", "थी", "थे",
+    "कर", "करके", "किया", "हुआ", "हुई", "खबर", "ताज़ा", "ताजा", "लाइव",
+    "अपडेट", "ब्रेकिंग", "बड़ी", "बडी",
+}
+
+
+def _trim_seen(store):
+    while len(store) > SEEN_MAX:
+        store.popitem(last=False)  # sabse purani entry hatao
+
+
+def _remember(store, key):
+    store[key] = None
+    store.move_to_end(key)
+    _trim_seen(store)
+
+
+def _stem(token):
+    """English shabd ka halka sa roop ek jaisa karo (offers -> offer,
+    launched/launching -> launch) taaki roop badalne se khabar nayi na lage."""
+    if not token.isascii() or not token.isalpha() or len(token) <= 4:
+        return token
+    if token.endswith("ies"):
+        return token[:-3] + "y"
+    if token.endswith("ing") and len(token) > 6:
+        return token[:-3]
+    if token.endswith("ed") and len(token) > 5:
+        return token[:-2]
+    if token.endswith("s") and not token.endswith("ss"):
+        return token[:-1]
+    return token
+
+
+def title_fingerprint(title):
+    """Title se normalized fingerprint: source ka naam ('- Aaj Tak'),
+    punctuation aur faltu shabd hatakar bache hue khaas shabdon ka set.
+    Shabd-on ka order ya dohrao fingerprint nahi badalta."""
+    text = unicodedata.normalize("NFC", title or "")
+    for sep in (" - ", " | "):
+        head, found, source = text.rpartition(sep)
+        if found and head.strip() and len(source.split()) <= 6:
+            text = head
+    # Punctuation hatao, par akshar/ank aur Devanagari ki matraein rakho -
+    # sirf \w wala regex matraein kaat kar Hindi shabd tod deta hai.
+    text = "".join(ch if ch.isspace() or unicodedata.category(ch)[0] in "LMN" else " "
+                   for ch in text.lower())
+    tokens = []
+    for token in text.split():
+        token = token.strip("_")
+        if token and token not in _STOPWORDS:
+            tokens.append(_stem(token))
+    return frozenset(tokens)
+
+
+def _is_duplicate_fingerprint(fingerprint):
+    """Wahi khabar pehle aayi thi? Exact fingerprint mile, ya title thoda
+    badal kar likha ho par khaas shabd lagbhag wahi hon, to duplicate.
+    Chhote title (<=3 khaas shabd) par sirf exact match - warna alag
+    khabrein galti se ek ho jayengi."""
+    if not fingerprint:
+        return False
+    if fingerprint in _seen_fingerprints:
+        _remember(_seen_fingerprints, fingerprint)
+        return True
+    if len(fingerprint) <= 3:
+        return False
+    for old in list(_seen_fingerprints):
+        if min(len(fingerprint), len(old)) / max(len(fingerprint), len(old)) < 0.6:
+            continue
+        common = len(fingerprint & old)
+        if (common / min(len(fingerprint), len(old)) >= 0.8
+                and common / len(fingerprint | old) >= 0.6):
+            _remember(_seen_fingerprints, old)
+            return True
+    return False
+
+
+def is_seen(link, title):
+    """Link ya title-fingerprint, dono mein se kuch bhi pehle aaya ho to
+    khabar purani hai (source/link badalne se nayi nahi banegi)."""
+    return link in _seen_links or _is_duplicate_fingerprint(title_fingerprint(title))
+
+
+def remember_seen(link, title):
+    if link:
+        _remember(_seen_links, link)
+    fingerprint = title_fingerprint(title)
+    if fingerprint:
+        _remember(_seen_fingerprints, fingerprint)
 
 # --- Subscriber system -------------------------------------------------------
 _lock = threading.RLock()
@@ -215,9 +340,12 @@ def handle_message(msg):
 
 
 def fetch_news():
-    items = []
-    urls = ["https://news.google.com/rss/search?q=" + urllib.parse.quote(q) + "&hl=en-IN&gl=IN&ceid=IN:en" for q in NEWS_QUERIES] + NEWS_FEEDS
-    for url in urls:
+    """Saare feeds se khabrein lao: (title, link, desc, category).
+    NEWS_QUERIES wali OTT offers category="ott", baaki category="news"."""
+    items, fetched_links = [], set()
+    urls = [("https://news.google.com/rss/search?q=" + urllib.parse.quote(q) + "&hl=en-IN&gl=IN&ceid=IN:en", "ott")
+            for q in NEWS_QUERIES] + [(url, "news") for url in NEWS_FEEDS]
+    for url, category in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             root = ET.fromstring(urllib.request.urlopen(req, timeout=30).read())
@@ -225,25 +353,43 @@ def fetch_news():
                 title = (it.findtext("title") or "").strip()
                 link = (it.findtext("link") or "").strip()
                 desc = re.sub("<[^>]+>", "", it.findtext("description") or "").strip()
-                if title and link and link not in seen:
-                    items.append((title, link, desc))
+                if title and link and link not in _seen_links and link not in fetched_links:
+                    fetched_links.add(link)
+                    items.append((title, link, desc, category))
         except Exception as e:
             print("news fetch error", e, flush=True)
     return items
 
+
+def select_fresh(items, max_items=MAX_ITEMS_PER_CYCLE):
+    """Is cycle ki bhejni wali khabrein chuno: OTT offers pehle, phir baaki,
+    kul max_items tak. Duplicate (link ya title-fingerprint se) chhod do.
+    Jo khabar is baar nahi bheji - duplicate ho ya max se zyada - use bhi
+    seen mark kar do, warna wo agle cycle mein purani khabar bankar phir
+    aa jayegi (yahi backlog wala spam tha)."""
+    fresh = []
+    # sorted stable hai: category ke andar feed wala order bana rehta hai.
+    for title, link, desc, *rest in sorted(
+            items, key=lambda it: 0 if len(it) > 3 and it[3] == "ott" else 1):
+        duplicate = is_seen(link, title)
+        remember_seen(link, title)
+        if not duplicate and len(fresh) < max_items:
+            fresh.append((title, desc))
+    return fresh
+
+
 def news_loop():
-    for _, link, _ in fetch_news():
-        seen.add(link)
-    print("news watcher started", len(seen), flush=True)
+    # Shuru mein jo khabrein pehle se hain unhe seen mark karo, bhejo mat -
+    # warna bot chalte hi purani khabron ki baadh aa jayegi.
+    for title, link, _desc, _category in fetch_news():
+        remember_seen(link, title)
+    print("news watcher started", len(_seen_links),
+          f"har {CHECK_INTERVAL_SECONDS // 60} min, max {MAX_ITEMS_PER_CYCLE} khabar/cycle",
+          flush=True)
     while True:
-        time.sleep(300)
+        time.sleep(CHECK_INTERVAL_SECONDS)
         try:
-            fresh, keys = [], set()
-            for title, link, desc in fetch_news():
-                key = " ".join(sorted(set(title.lower().split("-")[0].split()))[:6])
-                if key in keys: continue
-                keys.add(key); seen.add(link); fresh.append((title, desc))
-                if len(fresh) >= 5: break
+            fresh = select_fresh(fetch_news())
             if fresh:
                 lines = ["🗞️ *AAJ KI TAAZA KHABAR*", "━━━━━━━━━━━━━━━"]
                 for i,(t,d) in enumerate(fresh,1):
