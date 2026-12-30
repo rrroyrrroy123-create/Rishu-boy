@@ -1,0 +1,1410 @@
+#!/usr/bin/env python3
+"""Poll OTT MARKET store for pending admin OTPs and order notifications,
+and send them to Roy's DM (never to any channel). Also runs the anonymous
+relay chat on the order bot (@Ottmarketorderbot):
+
+- OTPs go via @panalrishubot (OTP_BOT_TOKEN env, direct Bot API).
+- Order bills go via @Ottmarketorderbot (ORDER_BOT_TOKEN env, direct Bot API).
+- Relay chat: Roy bill message par reply kare to jawab bot ki taraf se
+  sirf usi customer ko jata hai (Roy ka personal username kabhi nahi dikhta).
+  Customer website ke button se /start order_<ORDERID> bhej kar bot se judta
+  hai; uske message Roy ko bot par hi aate hain, aur Roy un par reply kare
+  to jawab wapas usi customer ko jata hai.
+  Mapping + getUpdates offset relay-state.json (STATE_FILE) mein rehta hai,
+  taaki restart par purane message dobara na jayein.
+
+Admin bot: OTP bot (@panalrishubot) hi admin bot hai. Roy wahan command bheje
+(/aaj, /orders, /stock, /server, /price, /paid, /addproduct, /deleteproduct...) to
+poller relay secret se server ke /api/admin/relay/* endpoints chala kar jawab
+wahi bhejta hai. Sirf Roy (chat id 7756901807) ke command chalte hain, baaki
+sab chup-chaap ignore — koi jawab nahi, taaki bot ka pata na chale. Admin bot
+ka getUpdates offset state file mein alag (admin_offset) rehta hai; pehli
+baar purane update ignore hote hain, restart par command dobara nahi chalta.
+
+Ack/dedupe (bill kho jaane wala bug fix): server fetch par queue khali nahi
+karta. Poller bill/OTP bhej kar ack karta hai, tabhi server entry hatata hai.
+Response raste mein toot jaye to entry agli poll mein dobara milti hai.
+Duplicate rokne ke liye bheji gayi notification id / OTP challenge id
+state file mein yaad rehti hai — dobara aaye to bhejo mat, sirf ack karo.
+Bhejna fail ho to ack nahi hota, agli poll mein phir try hoga.
+"""
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
+
+# Render version: saare secret sirf environment variables se aate hain.
+# Code/GitHub mein kabhi koi token ya secret mat likho.
+#   OTP_BOT_TOKEN            -> @panalrishubot (Rishu Admin / OTP bot)
+#   ORDER_BOT_TOKEN          -> @Ottmarketorderbot (order bill / relay chat)
+#   ADMIN_OTP_RELAY_SECRET   -> store server par set wahi relay secret
+#   STORE_URL                -> https://ott-market-store.onrender.com
+# Optional: ROY_CHAT_ID, STATE_FILE, POLL_SECONDS, PORT (Render khud deta hai)
+OTP_BOT = "otp"
+ORDER_BOT = "order"
+_TOKEN_ENV = {OTP_BOT: "OTP_BOT_TOKEN", ORDER_BOT: "ORDER_BOT_TOKEN"}
+REQUIRED_ENV = ("OTP_BOT_TOKEN", "ORDER_BOT_TOKEN",
+                "ADMIN_OTP_RELAY_SECRET", "STORE_URL")
+
+
+def store_url():
+    return (os.environ.get("STORE_URL") or "").strip().rstrip("/")
+
+
+def relay_secret():
+    return (os.environ.get("ADMIN_OTP_RELAY_SECRET") or "").strip()
+
+
+def bot_token(bot):
+    env_name = _TOKEN_ENV.get(bot)
+    return (os.environ.get(env_name) or "").strip() if env_name else ""
+
+
+def missing_env():
+    return [name for name in REQUIRED_ENV
+            if not (os.environ.get(name) or "").strip()]
+
+
+try:
+    ROY_CHAT_ID = int(os.environ.get("ROY_CHAT_ID") or 7756901807)
+except ValueError:
+    ROY_CHAT_ID = 7756901807
+BILL_MAP_FILE = (os.environ.get("STATE_FILE") or "").strip() or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "relay-state.json")
+# Mapping bounded rakho: itni se zyada purani entries apne aap saaf ho jayengi
+MAX_BILLS = 500
+MAX_FORWARDS = 500
+MAX_ORDERS = 500
+MAX_PENDING_LINKS = 200
+PENDING_LINK_TTL = 7 * 24 * 3600  # bill na aaye to pending link itne din baad saaf
+# Dedupe yaad-dasht bounded: server queue max 100 hai, isliye 500 id kaafi hain
+MAX_SENT_NOTIFICATIONS = 500
+MAX_SENT_OTPS = 200
+SENT_OTP_TTL = 3600  # OTP 5 min mein expire hota hai, dedupe 1 ghante baad saaf
+# Ek customer ek minute mein itne se zyada message Roy ko forward nahi kar sakta
+CUSTOMER_RATE_MAX = 20
+CUSTOMER_RATE_WINDOW = 60
+# Admin bot: ek minute mein itne se zyada command nahi chalenge (spam rokne ke liye)
+ADMIN_RATE_MAX = 30
+ADMIN_RATE_WINDOW = 60
+# /deleteproduct ka confirmation itne second ke andar /yes se pakka karna hoga
+ADMIN_DELETE_CONFIRM_TTL = 120
+ADMIN_CATEGORIES = ("OTT", "Music", "Software", "Other")
+
+START_ORDER_RE = re.compile(r"^/start(?:@\w+)?\s+order_([A-Za-z0-9_-]{4,32})\s*$")
+USERNAME_RE = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+_rate_hits = {}   # chat_id -> [timestamps] (sirf memory mein, spam rokne ke liye)
+_rate_warned = {}  # chat_id -> last warning time
+_admin_rate_hits = []  # admin command timestamps (sirf memory mein)
+_admin_rate_warned_at = 0
+_pending_delete = None  # {"id", "name", "expires"} — sirf memory mein, restart par saaf
+
+
+def telegram_call(bot, method, params):
+    """Seedha Telegram Bot API call (urllib). bot = OTP_BOT ya ORDER_BOT.
+    Token sirf env se aata hai; token/URL kabhi log ya error mein nahi jata."""
+    token = bot_token(bot)
+    if not token:
+        raise RuntimeError("bot token env missing: %s" % _TOKEN_ENV.get(bot, bot))
+    req = urllib.request.Request(
+        "https://api.telegram.org/bot%s/%s" % (token, method),
+        data=json.dumps(params).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as err:
+        description = ""
+        try:
+            description = json.loads(err.read().decode()).get("description", "")
+        except Exception:
+            pass
+        raise RuntimeError("telegram api error: %s" % str(description)[:200])
+    if not data.get("ok"):
+        raise RuntimeError("telegram api error: %s" % str(data.get("description", ""))[:200])
+    return data
+
+
+def send_telegram(bot, text, chat_id=ROY_CHAT_ID, reply_to=None, buttons=None):
+    """Message bhejo, Telegram ka result dict (message_id ke saath) wapas do.
+    reply_to wala message mil na paye (delete ho gaya ho) to bina reply ke
+    dobara bhejo, taaki message kho na jaye."""
+    params = {"chat_id": chat_id, "text": text}
+    if reply_to:
+        params["reply_to_message_id"] = reply_to
+    if buttons:
+        params["reply_markup"] = {"inline_keyboard": buttons}
+    try:
+        return telegram_call(bot, "sendMessage", params).get("result") or {}
+    except Exception:
+        if not reply_to:
+            raise
+        params.pop("reply_to_message_id", None)
+        return telegram_call(bot, "sendMessage", params).get("result") or {}
+
+
+def fetch_pending(secret, path, timeout):
+    req = urllib.request.Request(
+        store_url() + path,
+        headers={"x-otp-relay-secret": secret},
+    )
+    last = None
+    for _ in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode())
+        except Exception as e:
+            last = e
+    raise last
+
+
+def ack_pending(secret, path, ids, timeout=30):
+    """Bhej di gayi entries ka ack server ko bhejo, tabhi wo queue se hategi.
+    Galti par raise — caller log karke chhod dega, dedupe duplicate rokega
+    aur agli poll mein ack dobara try hoga."""
+    if not ids:
+        return None
+    req = urllib.request.Request(
+        store_url() + path,
+        data=json.dumps({"ids": list(ids)}).encode(),
+        headers={"x-otp-relay-secret": secret,
+                 "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def _ack_quietly(secret, path, ids, label):
+    """Ack try karo; fail ho to sirf log (id/secret kabhi log mein nahi).
+    Entry server par rahegi, agli poll mein dedupe se duplicate nahi jayega
+    aur ack phir try hoga."""
+    if not ids:
+        return
+    try:
+        ack_pending(secret, path, ids)
+    except Exception as err:
+        print("%s ack failed count=%d err=%s" % (label, len(ids), type(err).__name__),
+              flush=True)
+
+
+# ---------- Relay state (relay-state.json) ----------
+
+def empty_state():
+    return {"version": 1, "offset": None, "admin_offset": None, "bills": {},
+            "forwards": {}, "orders": {}, "customers": {}, "pending_links": {},
+            "sent_notifications": {}, "sent_otps": {}}
+
+
+def load_state(path=BILL_MAP_FILE):
+    try:
+        with open(path) as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        return empty_state()
+    if not isinstance(state, dict):
+        return empty_state()
+    base = empty_state()
+    for key in base:
+        if key in state:
+            base[key] = state[key]
+    for key in ("bills", "forwards", "orders", "customers", "pending_links",
+                "sent_notifications", "sent_otps"):
+        if not isinstance(base[key], dict):
+            base[key] = {}
+    if not isinstance(base.get("admin_offset"), int):
+        base["admin_offset"] = None
+    # customers index orders se dobara bana lo agar kuch missing ho
+    for order_id, order in base["orders"].items():
+        chat_id = isinstance(order, dict) and order.get("customer_chat_id")
+        if chat_id and str(chat_id) not in base["customers"]:
+            base["customers"][str(chat_id)] = order_id
+    return base
+
+
+def _prune_bucket(bucket, limit):
+    if len(bucket) <= limit:
+        return bucket
+    items = sorted(bucket.items(),
+                   key=lambda kv: (kv[1].get("updated_at") or kv[1].get("created_at") or 0)
+                   if isinstance(kv[1], dict) else 0)
+    return dict(items[-limit:])
+
+
+def prune_state(state):
+    state["bills"] = _prune_bucket(state.get("bills", {}), MAX_BILLS)
+    state["forwards"] = _prune_bucket(state.get("forwards", {}), MAX_FORWARDS)
+    state["orders"] = _prune_bucket(state.get("orders", {}), MAX_ORDERS)
+    # Pending link (customer bill se pehle jud gaya tha) purana ho to saaf karo
+    cutoff = time.time() - PENDING_LINK_TTL
+    state["pending_links"] = _prune_bucket({
+        oid: p for oid, p in state.get("pending_links", {}).items()
+        if isinstance(p, dict) and p.get("created_at", 0) >= cutoff
+    }, MAX_PENDING_LINKS)
+    # Dedupe yaad-dasht bounded rakho (purani id saaf, nayi rehti hain)
+    state["sent_notifications"] = _prune_bucket(
+        state.get("sent_notifications", {}), MAX_SENT_NOTIFICATIONS)
+    otp_cutoff = time.time() - SENT_OTP_TTL
+    state["sent_otps"] = _prune_bucket({
+        cid: e for cid, e in state.get("sent_otps", {}).items()
+        if isinstance(e, dict) and e.get("created_at", 0) >= otp_cutoff
+    }, MAX_SENT_OTPS)
+    # Jo order saaf ho gaya, uske customer index ki entry bhi hatao
+    state["customers"] = {
+        chat_id: order_id for chat_id, order_id in state.get("customers", {}).items()
+        if order_id in state["orders"] or order_id in state["pending_links"]
+    }
+    return state
+
+
+def save_state(state, path=BILL_MAP_FILE):
+    prune_state(state)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh, ensure_ascii=False)
+    os.chmod(tmp, 0o600)  # file mein customer contact/chat_id hota hai
+    os.replace(tmp, path)  # atomic write, aadhi file kabhi save nahi hogi
+
+
+def record_bill(state, message_id, order_id, contact):
+    """Bill bhejne ke baad uski mapping rakho: bill_message_id -> order/customer.
+    Customer bill se pehle hi button daba kar pending mein ho to use abhi
+    jod do aur uska chat_id wapas do (caller confirmation bhejega)."""
+    if not message_id or not order_id:
+        return None
+    now = time.time()
+    order = state["orders"].setdefault(order_id, {
+        "contact": contact or "", "customer_chat_id": None,
+        "bill_message_ids": [], "created_at": now,
+    })
+    if contact:
+        order["contact"] = contact
+    order["updated_at"] = now
+    if message_id not in order["bill_message_ids"]:
+        order["bill_message_ids"] = (order["bill_message_ids"] + [message_id])[-20:]
+    state["bills"][str(message_id)] = {
+        "orderId": order_id,
+        "contact": contact or order.get("contact", ""),
+        "customer_chat_id": order.get("customer_chat_id"),
+        "created_at": now,
+    }
+    pending = state.get("pending_links", {}).pop(order_id, None)
+    linked_chat_id = None
+    if pending and pending.get("chat_id") and not order.get("customer_chat_id"):
+        link_customer(state, order_id, pending["chat_id"])
+        linked_chat_id = pending["chat_id"]
+    prune_state(state)
+    return linked_chat_id
+
+
+def link_customer(state, order_id, chat_id):
+    now = time.time()
+    order = state["orders"].setdefault(order_id, {
+        "contact": "", "customer_chat_id": None,
+        "bill_message_ids": [], "created_at": now,
+    })
+    order["customer_chat_id"] = chat_id
+    order["updated_at"] = now
+    # Customer ka sabse naya order hi uske aane wale message ke liye chalega
+    state["customers"][str(chat_id)] = order_id
+    for bill in state["bills"].values():
+        if bill.get("orderId") == order_id:
+            bill["customer_chat_id"] = chat_id
+
+
+def record_forward(state, message_id, order_id, customer_chat_id):
+    """Roy ko bheje gaye forwarded/notice message ki mapping, taaki Roy
+    us par reply kare to jawab usi customer ko jaye."""
+    if not message_id or not order_id:
+        return
+    state["forwards"][str(message_id)] = {
+        "orderId": order_id,
+        "customer_chat_id": customer_chat_id,
+        "created_at": time.time(),
+    }
+    prune_state(state)
+
+
+def parse_bill_meta(item):
+    """Queue entry se orderId/contact. Naya server seedha deta hai; purana
+    server ho to bill text se nikaal lo (backward compatible)."""
+    order_id = item.get("orderId") or ""
+    contact = item.get("contact") or ""
+    text = item.get("text", "")
+    if not order_id:
+        match = re.search(r"Order ID:\s*([A-Za-z0-9_-]{4,32})", text)
+        order_id = match.group(1) if match else ""
+    if not contact:
+        match = re.search(r"Contact:\s*(\S+)", text)
+        contact = match.group(1) if match else ""
+    return order_id, contact
+
+
+# ---------- OTP + order bill polling (purana behaviour) ----------
+
+def poll_otp_once(secret, state=None, save_path=BILL_MAP_FILE):
+    if state is None:
+        state = load_state(save_path)
+    state.setdefault("sent_otps", {})
+    data = fetch_pending(secret, "/api/admin/otp/pending", timeout=70)
+    ack_ids = []
+    for item in data.get("pending", []):
+        challenge_id = item.get("challengeId") or ""
+        if challenge_id and challenge_id in state["sent_otps"]:
+            # Ye OTP pehle bhej chuke hain, ack server tak nahi pahuncha hoga.
+            # Dobara mat bhejo, sirf ack karo.
+            ack_ids.append(challenge_id)
+            continue
+        if not item.get("otp"):
+            continue  # kharab entry, expiry par server khud saaf kar dega
+        text = (
+            "🔐 OTT MARKET Admin Login OTP\n\n"
+            f"OTP: {item['otp']}\n\n"
+            "Ye OTP 5 minute mein expire ho jayega. "
+            "Agar tumne login nahi kiya, to password badal do."
+        )
+        try:
+            send_telegram(OTP_BOT, text)
+        except Exception as err:
+            # Ack mat karo — server par OTP rahega, agli poll mein dobara try.
+            # OTP khud log mein kabhi nahi.
+            print("otp send failed err=%s" % type(err).__name__, flush=True)
+            continue
+        print("otp sent", flush=True)
+        if challenge_id:
+            # Dedupe pehle disk par pakka karo, phir ack — beech mein restart
+            # ho jaye to bhi duplicate OTP nahi jayega
+            state["sent_otps"][challenge_id] = {"created_at": time.time()}
+            save_state(state, save_path)
+            ack_ids.append(challenge_id)
+    _ack_quietly(secret, "/api/admin/otp/ack", ack_ids, "otp")
+    return state
+
+
+def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
+    if state is None:
+        state = load_state(save_path)
+    state.setdefault("sent_notifications", {})
+    data = fetch_pending(secret, "/api/admin/notify/pending", timeout=30)
+    helper = ORDER_BOT
+    changed = False
+    ack_ids = []
+    for item in data.get("pending", []):
+        notif_id = item.get("id") or ""
+        if notif_id and notif_id in state["sent_notifications"]:
+            # Ye bill pehle bhej chuke hain, ack server tak nahi pahuncha hoga.
+            # Dobara mat bhejo, sirf ack karo.
+            ack_ids.append(notif_id)
+            continue
+        text = item.get("text", "")
+        if not text:
+            # Kharab entry baar-baar na aaye, isliye ack karke queue saaf karo
+            if notif_id:
+                ack_ids.append(notif_id)
+            continue
+        # Bhejne mein chhoti gadbad ho to kuch baar dobara try karo. Phir bhi
+        # fail ho to ack nahi hoga aur agli poll mein bill dobara milega.
+        # Customer ka phone number ho to bill ke neeche WhatsApp button:
+        # Roy dabayega to uska WhatsApp khulega, message likha milega.
+        buttons = None
+        _oid, _contact = parse_bill_meta(item)
+        _digits = "".join(ch for ch in str(_contact or "") if ch.isdigit())
+        if len(_digits) == 10:
+            _digits = "91" + _digits
+        if len(_digits) == 12 and _digits.startswith("91"):
+            import urllib.parse as _up
+            _msg = _up.quote(
+                "Namaste! OTT MARKET se aapke order %s ke baare mein baat karni thi."
+                % (_oid or ""))
+            buttons = [[{"text": "💬 WhatsApp par Customer ko Message Karo",
+                         "url": "https://wa.me/%s?text=%s" % (_digits, _msg)}]]
+        result = None
+        last_err = None
+        for attempt in range(3):
+            try:
+                result = send_telegram(helper, text, buttons=buttons)
+                last_err = None
+                break
+            except Exception as err:
+                last_err = err
+                if attempt < 2:
+                    time.sleep(2)
+        if last_err is not None:
+            # Ack mat karo — bill server queue mein rahega, agli poll mein
+            # dobara milega. Bill ka text log mein mat dalo (customer contact
+            # hota hai), sirf id.
+            print("notify send failed id=%s err=%s" % (item.get("id"), type(last_err).__name__), flush=True)
+        else:
+            print("notify sent id=%s" % item.get("id"), flush=True)
+            # Relay mapping: is bill par Roy reply kare to jawab isi
+            # order ke customer ko jayega
+            order_id, contact = parse_bill_meta(item)
+            message_id = (result or {}).get("message_id")
+            linked_chat_id = None
+            if message_id and order_id:
+                linked_chat_id = record_bill(state, message_id, order_id, contact)
+            if notif_id:
+                # Dedupe + mapping pehle disk par pakka karo, phir ack —
+                # beech mein restart ho jaye to bhi duplicate bill nahi jayega
+                state["sent_notifications"][notif_id] = {
+                    "created_at": time.time(), "orderId": order_id or ""}
+                save_state(state, save_path)
+                changed = False
+                ack_ids.append(notif_id)
+            elif message_id and order_id:
+                changed = True
+            if linked_chat_id:
+                # Customer bill se pehle jud gaya tha, ab pakka jud gaya
+                try:
+                    send_telegram(
+                        helper,
+                        f"✅ Order mil gaya (Order ID: {order_id}).\n"
+                        "Yahi message karo, OTT MARKET team yahin jawab degi. "
+                        "Apna personal number ya username share karne ki zaroorat nahi hai.",
+                        chat_id=linked_chat_id)
+                    notice = send_telegram(
+                        helper,
+                        f"✅ Customer jud gaya hai (Order ID: {order_id}).\n"
+                        "Bill message par reply karke baat kar sakte ho — jawab bot ki taraf se jayega.",
+                        reply_to=message_id)
+                    record_forward(state, notice.get("message_id"),
+                                   order_id, linked_chat_id)
+                    changed = True
+                except Exception as err:
+                    print("pending link confirm failed err=%s" % type(err).__name__, flush=True)
+    if changed:
+        save_state(state, save_path)
+    # Ack sabse aakhir mein: dedupe disk par pakka ho chuka hai, ack fail ho
+    # to agli poll mein entry dobara milegi lekin duplicate bill nahi jayega
+    _ack_quietly(secret, "/api/admin/notify/ack", ack_ids, "notify")
+    return state
+
+
+# ---------- Telegram admin bot (@panalrishubot) ----------
+# Roy is bot par command bhej kar poori dukaan chala sakta hai, admin panel
+# khole bina. Poller relay secret se server ke /api/admin/relay/* endpoints
+# chalata hai (admin password poller ke paas hai hi nahi).
+# Suraksha: sirf Roy (chat id 7756901807, private chat) ke command chalte hain.
+# Ajnabi/group ko koi jawab nahi milta, taaki bot ka pata hi na chale.
+# Secret/contact log mein kabhi nahi jata.
+
+class AdminApiError(Exception):
+    """Server ne error diya; message Roy ko dikhane layak Hindi mein hai."""
+
+
+def admin_api(secret, method, path, body=None, timeout=70):
+    """Relay-secret se server ka admin endpoint chalao, parsed JSON wapas do.
+    Render so raha ho to pehli request slow ho sakti hai, isliye lamba timeout."""
+    req = urllib.request.Request(
+        store_url() + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"x-otp-relay-secret": secret,
+                 "Content-Type": "application/json"},
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as err:
+        message = ""
+        try:
+            message = json.loads(err.read().decode()).get("error", "")
+        except Exception:
+            pass
+        raise AdminApiError(message or "Server ne error diya (%s)." % err.code)
+
+
+ADMIN_HELP = (
+    "🛠️ OTT MARKET Admin Bot\n"
+    "━━━━━━━━━━━━━━\n"
+    "📊 Dekho:\n"
+    "/aaj — aaj ka overview (orders, kamai, kam stock)\n"
+    "/orders — taaza 10 orders\n"
+    "/stock — saare products ka price + stock\n"
+    "/server — server load, RAM aur aaj ka traffic\n"
+    "\n"
+    "✏️ Product badlo:\n"
+    "/price netflix 129 — price badlo\n"
+    "/setstock netflix 10 — stock set karo\n"
+    "/mrp netflix 649 — MRP badlo\n"
+    "/naam netflix Netflix Premium — naam badlo\n"
+    "/plan netflix 3 Month — plan badlo\n"
+    "/category netflix OTT — category badlo (OTT, Music, Software, Other)\n"
+    "/editproduct netflix price 129 — upar wala koi bhi badlav ek command se\n"
+    "\n"
+    "➕➖ Product jodo/hatao:\n"
+    "/addproduct Netflix | 1 Month | 149 | 649 | OTT | 5\n"
+    "   (naam | plan | price | MRP | category | stock)\n"
+    "/deleteproduct netflix — product hatao (pehle pakka poochhega)\n"
+    "\n"
+    "🧾 Order status:\n"
+    "/paid OMxxxx — payment mil gaya\n"
+    "/confirm OMxxxx — order confirm\n"
+    "/done OMxxxx — delivery ho gayi\n"
+    "/cancel OMxxxx — order cancel (stock wapas)\n"
+    "/pending OMxxxx — order wapas pending karo\n"
+    "\n"
+    "💡 Product ka id ya naam ka hissa chalega, jaise /price net 129. "
+    "Ek se zyada product match ho to bot list dikha kar poochhega."
+)
+
+_STATUS_EMOJI = {
+    "Pending": "⏳", "Paid": "💰", "Confirmed": "✅",
+    "Delivered": "📦", "Cancelled": "❌",
+}
+_ORDER_COMMANDS = {
+    "/paid": "Paid", "/confirm": "Confirmed", "/done": "Delivered",
+    "/cancel": "Cancelled", "/pending": "Pending",
+}
+_EDIT_FIELDS = {
+    "price": "price", "stock": "stock", "mrp": "mrp",
+    "naam": "name", "name": "name", "plan": "plan", "category": "category",
+}
+
+
+def _admin_rate_ok(now):
+    global _admin_rate_hits
+    _admin_rate_hits = [t for t in _admin_rate_hits if now - t < ADMIN_RATE_WINDOW]
+    if len(_admin_rate_hits) >= ADMIN_RATE_MAX:
+        return False
+    _admin_rate_hits.append(now)
+    return True
+
+
+def _money(amount):
+    try:
+        return "₹{:,}".format(int(amount))
+    except (TypeError, ValueError):
+        return "₹%s" % amount
+
+
+def _format_order_time(created_at):
+    if not created_at:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        return dt.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%d %b, %I:%M %p")
+    except ValueError:
+        return str(created_at)[:16]
+
+
+def _parse_amount(token):
+    """'₹1,299' / '1299' jaisa amount poora number mein, galat ho to None."""
+    cleaned = str(token).replace("₹", "").replace(",", "").strip()
+    if not re.fullmatch(r"\d{1,7}", cleaned):
+        return None
+    return int(cleaned)
+
+
+def _resolve_product(products, query):
+    """Query se ek product pakdo. Wapas (product, matches): product mile to
+    matches khali; ek se zyada match ho to product None aur matches list;
+    kuch na mile to dono khali. Exact id/naam hamesha pehle jeetega."""
+    q = query.strip().lower()
+    if not q:
+        return None, []
+    for prod in products:
+        if prod.get("id", "").lower() == q or prod.get("name", "").lower() == q:
+            return prod, []
+    matches = [prod for prod in products
+               if q in prod.get("id", "").lower() or q in prod.get("name", "").lower()]
+    if len(matches) == 1:
+        return matches[0], []
+    return None, matches
+
+
+def _product_not_found_text(query, matches, products):
+    if matches:
+        lines = ["🤔 \"%s\" se %d product match hue. Id likh kar dobara bhejo:" % (query, len(matches))]
+        for prod in matches:
+            lines.append("• %s — %s (%s)" % (prod["id"], prod["name"], _money(prod["price"])))
+        return "\n".join(lines)
+    lines = ["❌ \"%s\" naam ka product nahi mila. Ye products hain:" % query]
+    for prod in products:
+        lines.append("• %s — %s" % (prod["id"], prod["name"]))
+    return "\n".join(lines)
+
+
+def _format_overview(data):
+    today = data.get("today") or {}
+    lines = [
+        "📊 OTT MARKET — Aaj ka Overview",
+        "━━━━━━━━━━━━━━",
+        "🧾 Aaj ke orders: %s (paid: %s)" % (today.get("orders", 0), today.get("paidOrders", 0)),
+        "💰 Aaj ki kamai (paid): %s" % _money(today.get("paidTotal", 0)),
+        "━━━━━━━━━━━━━━",
+        "🧾 Kul orders: %s" % data.get("totalOrders", 0),
+        "⏳ Pending: %s" % data.get("pendingCount", 0),
+        "💰 Paid kul: %s orders, kamai %s" % (data.get("paidCount", 0), _money(data.get("paidTotal", 0))),
+        "📦 Delivered: %s   ❌ Cancelled: %s" % (data.get("deliveredCount", 0), data.get("cancelledCount", 0)),
+    ]
+    traffic = data.get("traffic") or {}
+    if traffic:
+        lines.append("👥 Aaj ka traffic: %s visitors, %s page khule "
+                     "(pichhle ghante %s requests) — /server par poori jaankari" % (
+                         traffic.get("todayVisitors", 0),
+                         traffic.get("todayPageViews", 0),
+                         traffic.get("lastHourRequests", 0)))
+    low = data.get("lowStock") or []
+    if low:
+        lines.append("━━━━━━━━━━━━━━")
+        lines.append("⚠️ Kam stock wale:")
+        for prod in low:
+            if prod.get("stock", 0) <= 0:
+                lines.append("🚫 %s — OUT OF STOCK" % prod["name"])
+            else:
+                lines.append("• %s — sirf %s bache" % (prod["name"], prod["stock"]))
+    else:
+        lines.append("✅ Stock sab products mein theek hai.")
+    return "\n".join(lines)
+
+
+def _format_uptime(seconds):
+    try:
+        seconds = max(0, int(seconds))
+    except (TypeError, ValueError):
+        return "pata nahi"
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    parts = []
+    if days:
+        parts.append("%d din" % days)
+    if hours:
+        parts.append("%d ghante" % hours)
+    if minutes:
+        parts.append("%d minute" % minutes)
+    if secs or not parts:
+        parts.append("%d second" % secs)
+    return " ".join(parts)
+
+
+def _load_label(load1, cores):
+    """Load average ko aasan shabd mein: per-core load ke hisaab se."""
+    try:
+        per_core = float(load1) / max(1, int(cores or 1))
+    except (TypeError, ValueError):
+        return "pata nahi"
+    if per_core < 0.7:
+        return "halka hai, server aaram se chal raha hai ✅"
+    if per_core < 1.5:
+        return "medium hai, server kaam kar raha hai lekin theek hai"
+    return "bhaari hai, server par zyada load hai ⚠️"
+
+
+def _format_server(data):
+    mem = data.get("memory") or {}
+    cpu = data.get("cpu") or {}
+    traffic = data.get("traffic") or {}
+    system = traffic.get("systemChecks") or {}
+    lines = [
+        "🖥️ OTT MARKET — Server ki Haalat",
+        "━━━━━━━━━━━━━━",
+        "⏱️ Server chalu hai: %s se" % _format_uptime(data.get("uptimeSeconds")),
+        "⚙️ Load: %s (5 min: %s, 15 min: %s) — %s" % (
+            cpu.get("loadAvg1m", "?"), cpu.get("loadAvg5m", "?"),
+            cpu.get("loadAvg15m", "?"),
+            _load_label(cpu.get("loadAvg1m"), cpu.get("cores"))),
+        "🧠 RAM use: %s MB (heap %s/%s MB)" % (
+            mem.get("rssMB", "?"), mem.get("heapUsedMB", "?"),
+            mem.get("heapTotalMB", "?")),
+        "━━━━━━━━━━━━━━",
+        "👥 Aaj ke visitors: %s" % traffic.get("todayVisitors", 0),
+        "📄 Aaj page khule: %s (kul requests aaj: %s)" % (
+            traffic.get("todayPageViews", 0), traffic.get("todayRequests", 0)),
+        "🕐 Pichhle 1 ghante: %s requests, %s page khule" % (
+            traffic.get("lastHourRequests", 0), traffic.get("lastHourPageViews", 0)),
+        "🧾 Aaj ke orders: %s" % data.get("todayOrders", 0),
+        "━━━━━━━━━━━━━━",
+        "📈 Server start se kul: %s requests, %s page khule" % (
+            traffic.get("totalRequests", 0), traffic.get("totalPageViews", 0)),
+        "🔧 System check (poller/health, visitor mein nahi gine): "
+        "aaj %s, pichhle ghante %s" % (system.get("today", 0), system.get("lastHour", 0)),
+    ]
+    if data.get("nodeVersion"):
+        lines.append("Node %s" % data["nodeVersion"])
+    lines.append("ℹ️ Traffic ginati server restart par zero se shuru hoti hai.")
+    return "\n".join(lines)
+
+
+def _format_orders(orders):
+    if not orders:
+        return "🧾 Abhi tak koi order nahi aaya."
+    lines = ["🧾 Taaza %d Orders" % len(orders), "━━━━━━━━━━━━━━"]
+    for order in orders:
+        emoji = _STATUS_EMOJI.get(order.get("status"), "🧾")
+        items = ", ".join("%s ×%s" % (i.get("name", ""), i.get("qty", 1))
+                          for i in order.get("items", []))
+        lines.append("%s %s — %s" % (emoji, order.get("id", ""), order.get("status", "")))
+        lines.append("   %s (%s)" % (order.get("name", ""), order.get("contact", "")))
+        lines.append("   %s — %s" % (items, _money(order.get("total", 0))))
+        when = _format_order_time(order.get("createdAt"))
+        payment = order.get("payment") or ""
+        lines.append("   %s%s" % (payment, (" • " + when + " IST") if when else ""))
+    lines.append("━━━━━━━━━━━━━━")
+    lines.append("Status badlo: /paid OMxxxx, /done OMxxxx, /cancel OMxxxx")
+    return "\n".join(lines)
+
+
+def _format_stock(products):
+    if not products:
+        return "📦 Abhi koi product nahi hai. /addproduct se pehla product jodo."
+    in_stock = [p for p in products if p.get("stock", 0) > 0]
+    out_stock = [p for p in products if p.get("stock", 0) <= 0]
+    lines = ["📦 Products — Price + Stock", "━━━━━━━━━━━━━━"]
+    for prod in in_stock:
+        warn = " ⚠️ kam hai" if prod["stock"] <= 3 else ""
+        lines.append("• %s (%s) — %s, stock %s%s" % (
+            prod["name"], prod.get("plan") or prod["id"], _money(prod["price"]),
+            prod["stock"], warn))
+        lines.append("   id: %s" % prod["id"])
+    if out_stock:
+        lines.append("━━━━━━━━━━━━━━")
+        lines.append("🚫 Out of stock:")
+        for prod in out_stock:
+            lines.append("• %s — %s (id: %s)" % (prod["name"], _money(prod["price"]), prod["id"]))
+    return "\n".join(lines)
+
+
+def _edit_product(api_fn, query, field, raw_value):
+    """Ek product ka ek field badlo, confirmation text wapas do."""
+    products = api_fn("GET", "/api/admin/relay/products").get("products", [])
+    prod, matches = _resolve_product(products, query)
+    if not prod:
+        return _product_not_found_text(query, matches, products)
+    if field in ("price", "stock", "mrp"):
+        value = _parse_amount(raw_value)
+        if value is None:
+            return "❌ %s poora number hona chahiye. Jaise: /price %s 129" % (field, prod["id"])
+        if field == "price" and value < 1:
+            return "❌ Price kam se kam ₹1 hona chahiye."
+    elif field == "category":
+        value = next((c for c in ADMIN_CATEGORIES if c.lower() == raw_value.strip().lower()), None)
+        if not value:
+            return "❌ Category inme se ek honi chahiye: %s." % ", ".join(ADMIN_CATEGORIES)
+    else:  # name / plan
+        value = raw_value.strip()
+        if not value:
+            return "❌ Naya %s khali nahi ho sakta." % ("naam" if field == "name" else "plan")
+    result = api_fn("POST", "/api/admin/relay/product", {"id": prod["id"], field: value})
+    previous = result.get("previous") or {}
+    updated = result.get("product") or {}
+    label = {"price": "Price", "stock": "Stock", "mrp": "MRP", "name": "Naam",
+             "plan": "Plan", "category": "Category"}[field]
+    old = _money(previous.get(field)) if field in ("price", "mrp") else previous.get(field)
+    new = _money(updated.get(field)) if field in ("price", "mrp") else updated.get(field)
+    return "✅ %s ka %s badal gaya: %s → %s" % (updated.get("name", prod["name"]), label, old, new)
+
+
+def _add_product(api_fn, arg):
+    """Ek line format: naam | plan | price | MRP | category | stock
+    Plan ke baad wale hisse chhod bhi sakte ho (MRP 0, category Other, stock 0)."""
+    parts = [part.strip() for part in arg.split("|")]
+    if len(parts) < 3 or not parts[0]:
+        return ("➕ Naya product aise jodo:\n"
+                "/addproduct Netflix | 1 Month | 149 | 649 | OTT | 5\n"
+                "(naam | plan | price | MRP | category | stock)\n"
+                "Category: OTT, Music, Software ya Other.")
+    name, plan = parts[0], parts[1]
+    price = _parse_amount(parts[2])
+    if price is None or price < 1:
+        return "❌ Price sahi poora number dalo, jaise 149."
+    mrp = _parse_amount(parts[3]) if len(parts) > 3 and parts[3] else 0
+    if mrp is None:
+        return "❌ MRP sahi poora number dalo, ya khali chhod do."
+    category = "Other"
+    if len(parts) > 4 and parts[4]:
+        category = next((c for c in ADMIN_CATEGORIES if c.lower() == parts[4].lower()), None)
+        if not category:
+            return "❌ Category inme se ek honi chahiye: %s." % ", ".join(ADMIN_CATEGORIES)
+    stock = _parse_amount(parts[5]) if len(parts) > 5 and parts[5] else 0
+    if stock is None:
+        return "❌ Stock poora number dalo, jaise 5."
+    result = api_fn("POST", "/api/admin/relay/product-create", {
+        "name": name, "plan": plan, "price": price, "mrp": mrp,
+        "category": category, "stock": stock,
+    })
+    prod = result.get("product") or {}
+    return ("✅ Naya product jud gaya!\n"
+            "• %s (%s) — %s%s\n"
+            "• Category: %s, Stock: %s\n"
+            "• id: %s\n"
+            "Logo abhi khali hai, website par letter wala icon chalega. "
+            "Logo lagana ho to admin panel se lag jayega." % (
+                prod.get("name", name), prod.get("plan", plan), _money(prod.get("price", price)),
+                (" (MRP %s)" % _money(prod["mrp"])) if prod.get("mrp") else "",
+                prod.get("category", category), prod.get("stock", stock), prod.get("id", "")))
+
+
+def handle_admin_update(update, send_fn, api_fn, now=None):
+    """OTP bot par aaya ek update handle karo. Sirf Roy ke private command
+    chalte hain; ajnabi/group ko bilkul jawab nahi jata.
+    send_fn(chat_id, text, reply_to=None), api_fn(method, path, body=None)."""
+    global _pending_delete, _admin_rate_warned_at
+    now = time.time() if now is None else now
+    msg = update.get("message") or {}
+    chat = msg.get("chat") or {}
+    chat_id = chat.get("id")
+    from_id = (msg.get("from") or {}).get("id")
+    if chat_id != ROY_CHAT_ID or from_id != ROY_CHAT_ID:
+        return  # ajnabi: chup-chaap ignore, bot ka pata na chale
+    if chat.get("type") not in (None, "private"):
+        return  # group mein admin command kabhi nahi
+    text = (msg.get("text") or "").strip()
+    if not text:
+        return
+    if not _admin_rate_ok(now):
+        if now - _admin_rate_warned_at >= ADMIN_RATE_WINDOW:
+            _admin_rate_warned_at = now
+            send_fn(ROY_CHAT_ID, "⏳ Bahut saare command ho gaye. Ek minute ruk kar bhejo.", None)
+        return
+
+    # Command aur uska argument alag karo; /help@botname wala roop bhi chalega
+    parts = text.split(None, 1)
+    command = parts[0].lower().split("@")[0]
+    arg = parts[1].strip() if len(parts) > 1 else ""
+
+    try:
+        if command in ("/start", "/help"):
+            send_fn(ROY_CHAT_ID, ADMIN_HELP, None)
+
+        elif command == "/aaj":
+            data = api_fn("GET", "/api/admin/relay/overview")
+            send_fn(ROY_CHAT_ID, _format_overview(data), None)
+
+        elif command == "/server":
+            data = api_fn("GET", "/api/admin/relay/server")
+            send_fn(ROY_CHAT_ID, _format_server(data), None)
+
+        elif command == "/orders":
+            limit = _parse_amount(arg) if arg else 10
+            limit = max(1, min(50, limit or 10))
+            data = api_fn("GET", "/api/admin/relay/orders?limit=%d" % limit)
+            send_fn(ROY_CHAT_ID, _format_orders(data.get("orders", [])), None)
+
+        elif command in ("/stock", "/products"):
+            data = api_fn("GET", "/api/admin/relay/products")
+            send_fn(ROY_CHAT_ID, _format_stock(data.get("products", [])), None)
+
+        elif command in ("/price", "/setstock", "/mrp"):
+            field = {"/price": "price", "/setstock": "stock", "/mrp": "mrp"}[command]
+            tokens = arg.rsplit(None, 1)
+            if len(tokens) < 2:
+                example = {"price": "/price netflix 129", "stock": "/setstock netflix 10",
+                           "mrp": "/mrp netflix 649"}[field]
+                send_fn(ROY_CHAT_ID, "ℹ️ Aise bhejo: %s" % example, None)
+            else:
+                send_fn(ROY_CHAT_ID, _edit_product(api_fn, tokens[0], field, tokens[1]), None)
+
+        elif command in ("/naam", "/plan", "/category"):
+            field = {"/naam": "name", "/plan": "plan", "/category": "category"}[command]
+            tokens = arg.split(None, 1)
+            if len(tokens) < 2:
+                example = {"name": "/naam netflix Netflix Premium", "plan": "/plan netflix 3 Month",
+                           "category": "/category netflix OTT"}[field]
+                send_fn(ROY_CHAT_ID, "ℹ️ Aise bhejo: %s (pehle product id, phir nayi value)" % example, None)
+            else:
+                send_fn(ROY_CHAT_ID, _edit_product(api_fn, tokens[0], field, tokens[1]), None)
+
+        elif command == "/editproduct":
+            tokens = arg.split()
+            field_at = next((i for i, tok in enumerate(tokens)
+                             if i >= 1 and tok.lower() in _EDIT_FIELDS), None)
+            if field_at is None or field_at == len(tokens) - 1:
+                send_fn(ROY_CHAT_ID,
+                        "ℹ️ Aise bhejo: /editproduct netflix price 129\n"
+                        "Badal sakte ho: price, stock, mrp, naam, plan, category.", None)
+            else:
+                query = " ".join(tokens[:field_at])
+                field = _EDIT_FIELDS[tokens[field_at].lower()]
+                value = " ".join(tokens[field_at + 1:])
+                send_fn(ROY_CHAT_ID, _edit_product(api_fn, query, field, value), None)
+
+        elif command == "/addproduct":
+            send_fn(ROY_CHAT_ID, _add_product(api_fn, arg), None)
+
+        elif command == "/deleteproduct":
+            if not arg:
+                send_fn(ROY_CHAT_ID, "ℹ️ Aise bhejo: /deleteproduct netflix", None)
+            else:
+                products = api_fn("GET", "/api/admin/relay/products").get("products", [])
+                prod, matches = _resolve_product(products, arg)
+                if not prod:
+                    send_fn(ROY_CHAT_ID, _product_not_found_text(arg, matches, products), None)
+                else:
+                    _pending_delete = {"id": prod["id"], "name": prod["name"],
+                                       "expires": now + ADMIN_DELETE_CONFIRM_TTL}
+                    send_fn(ROY_CHAT_ID,
+                            "⚠️ Pakka delete karna hai?\n"
+                            "• %s (%s) — %s, stock %s\n"
+                            "Delete karne ke liye /yes bhejo, rokne ke liye /no. "
+                            "2 minute mein jawab na aaya to delete nahi hoga." % (
+                                prod["name"], prod.get("plan") or prod["id"],
+                                _money(prod["price"]), prod.get("stock", 0)), None)
+
+        elif command == "/yes":
+            pending = _pending_delete
+            _pending_delete = None
+            if not pending or pending["expires"] < now:
+                send_fn(ROY_CHAT_ID, "ℹ️ Delete karne ke liye kuch pending nahi hai. "
+                                     "Pehle /deleteproduct bhejo.", None)
+            else:
+                result = api_fn("POST", "/api/admin/relay/product-delete", {"id": pending["id"]})
+                prod = result.get("product") or {}
+                send_fn(ROY_CHAT_ID, "🗑️ Product delete ho gaya: %s (id: %s)." % (
+                    prod.get("name", pending["name"]), pending["id"]), None)
+
+        elif command == "/no":
+            if _pending_delete:
+                name = _pending_delete["name"]
+                _pending_delete = None
+                send_fn(ROY_CHAT_ID, "✅ Theek hai, %s delete nahi kiya." % name, None)
+            else:
+                send_fn(ROY_CHAT_ID, "ℹ️ Kuch pending nahi hai.", None)
+
+        elif command in _ORDER_COMMANDS:
+            order_id = arg.split()[0].upper() if arg.split() else ""
+            if not re.fullmatch(r"[A-Za-z0-9_-]{4,32}", order_id):
+                send_fn(ROY_CHAT_ID, "ℹ️ Aise bhejo: %s OMxxxx (order id ke saath)" % command, None)
+            else:
+                status = _ORDER_COMMANDS[command]
+                result = api_fn("POST", "/api/admin/relay/order-status",
+                                {"orderId": order_id, "status": status})
+                order = result.get("order") or {}
+                previous = result.get("previousStatus", "")
+                note = ""
+                if status == "Cancelled" and previous != "Cancelled":
+                    note = "\nStock wapas jud gaya hai."
+                elif previous == "Cancelled" and status != "Cancelled":
+                    note = "\nStock dobara ghat gaya hai."
+                send_fn(ROY_CHAT_ID, "%s Order %s: %s → %s%s" % (
+                    _STATUS_EMOJI.get(status, "🧾"), order.get("id", order_id),
+                    previous, status, note), None)
+
+        else:
+            # Galat command ya aise hi likha message — help dikha do
+            send_fn(ROY_CHAT_ID, "🤔 Ye command samajh nahi aaya.\n\n" + ADMIN_HELP, None)
+    except AdminApiError as err:
+        send_fn(ROY_CHAT_ID, "⚠️ %s" % err, None)
+    except Exception as err:
+        # Network/server ki gadbad: secret ya command ka text log mein kabhi nahi
+        print("admin command failed err=%s" % type(err).__name__, flush=True)
+        send_fn(ROY_CHAT_ID,
+                "⚠️ Server se baat nahi ho payi. Server so raha hoga — "
+                "ek minute baad dobara try karo.", None)
+
+
+def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
+                            helper=OTP_BOT, api_fn=None, send_fn=None):
+    """OTP bot (@panalrishubot) ke naye message poll karke admin command chalao.
+    Offset state file mein alag (admin_offset) save hota hai: pehli baar
+    purane update ignore, restart par command dobara nahi chalega."""
+    state.setdefault("admin_offset", None)
+    if send_fn is None:
+        def send_fn(chat_id, text, reply_to=None):
+            result = send_telegram(helper, text, chat_id=chat_id, reply_to=reply_to)
+            return {"message_id": result.get("message_id"),
+                    "chat_id": (result.get("chat") or {}).get("id")}
+    if api_fn is None:
+        def api_fn(method, path, body=None):
+            return admin_api(secret, method, path, body)
+
+    if state["admin_offset"] is None:
+        # Pehli baar: purane pending command ignore karo, warna admin bot
+        # chalu hote hi purani baat par price/stock badal sakta hai
+        data = telegram_call(bot, "getUpdates", {
+            "offset": -1, "timeout": 0, "limit": 1, "allowed_updates": ["message"],
+        })
+        results = data.get("result") or []
+        state["admin_offset"] = (results[-1]["update_id"] + 1) if results else 0
+        save_state(state, save_path)
+        print("admin bot updates initialized offset=%s" % state["admin_offset"], flush=True)
+        return True
+
+    data = telegram_call(bot, "getUpdates", {
+        "offset": state["admin_offset"], "timeout": 0, "limit": 100,
+        "allowed_updates": ["message"],
+    })
+    for update in sorted(data.get("result") or [], key=lambda u: u.get("update_id", 0)):
+        update_id = update.get("update_id")
+        if not isinstance(update_id, int) or update_id < state["admin_offset"]:
+            continue
+        try:
+            handle_admin_update(update, send_fn, api_fn)
+        except Exception as err:
+            # Ek kharab update par atke mat raho; command dobara chalane se
+            # price/stock phir badal sakta hai, isliye offset aage badhao.
+            # Text log mein kabhi nahi.
+            print("admin update handle error id=%s err=%s" % (update_id, type(err).__name__), flush=True)
+        state["admin_offset"] = update_id + 1
+        save_state(state, save_path)  # har update ke baad offset pakka save
+    return True
+
+
+# ---------- Anonymous relay chat ----------
+
+def _result_message_id(result):
+    if isinstance(result, dict):
+        return result.get("message_id")
+    return result  # stub/test seedha message_id de sakta hai
+
+
+def _result_chat_id(result):
+    if isinstance(result, dict):
+        chat = result.get("chat") or {}
+        return chat.get("id") or result.get("chat_id")
+    return None
+
+
+def _rate_ok(chat_id, now):
+    hits = [t for t in _rate_hits.get(chat_id, []) if now - t < CUSTOMER_RATE_WINDOW]
+    if len(hits) >= CUSTOMER_RATE_MAX:
+        _rate_hits[chat_id] = hits
+        return False
+    hits.append(now)
+    _rate_hits[chat_id] = hits
+    return True
+
+
+def _send_to_roy(state, send_fn, text, order_id=None, customer_chat_id=None, reply_to=None):
+    result = send_fn(ROY_CHAT_ID, text, reply_to)
+    message_id = _result_message_id(result)
+    if message_id and order_id:
+        record_forward(state, message_id, order_id, customer_chat_id)
+    return message_id
+
+
+def handle_update(update, state, send_fn, now=None):
+    """Ek Telegram update handle karo. send_fn(chat_id, text, reply_to=None)
+    message_id (ya result dict) wapas deta hai, galti par raise karta hai.
+
+    Suraksha ke niyam:
+    - Customer ko message sirf Roy (chat id 7756901807) ke reply par jata hai.
+    - Roy ke alawa kisi ke reply/command par customer ko kuch nahi jata.
+    - Customer ki pehchan (username/naam/chat_id) Roy ko forward mein nahi
+      jati, sirf Order ID jata hai; Roy ki pehchan customer ko kabhi nahi jati.
+    """
+    now = time.time() if now is None else now
+    msg = update.get("message") or {}
+    chat = msg.get("chat") or {}
+    chat_id = chat.get("id")
+    from_id = (msg.get("from") or {}).get("id")
+    if not chat_id or chat.get("type") not in (None, "private"):
+        return  # group/channel message ignore — data wahan kabhi nahi jayega
+    text = msg.get("text") or ""
+    body = (text or msg.get("caption") or "").strip()
+
+    # ----- Roy -----
+    if chat_id == ROY_CHAT_ID and from_id == ROY_CHAT_ID:
+        if text.startswith("/start"):
+            send_fn(ROY_CHAT_ID,
+                    "👋 OTT MARKET Order Bot\n\n"
+                    "Customer se baat karne ke liye uske bill message par reply karo. "
+                    "Jawab bot ki taraf se jayega, tumhara personal username customer ko nahi dikhega.\n"
+                    "Customer jawab dega to wo bhi yahin aayega — us par reply karne se baat aage badhegi.",
+                    None)
+            return
+        reply = msg.get("reply_to_message") or {}
+        reply_id = reply.get("message_id")
+        if not reply_id:
+            if body:
+                send_fn(ROY_CHAT_ID,
+                        "ℹ️ Customer ko bhejne ke liye uske bill message (ya customer ke forwarded message) par reply karo.",
+                        None)
+            return
+        entry = state["bills"].get(str(reply_id)) or state["forwards"].get(str(reply_id))
+        if not entry:
+            send_fn(ROY_CHAT_ID,
+                    "⚠️ Ye message kisi order se juda nahi hai, isliye kuch nahi bheja. "
+                    "Customer ke bill message par reply karo.",
+                    msg.get("message_id"))
+            return
+        order_id = entry.get("orderId")
+        order = state["orders"].get(order_id) or {}
+        customer_chat_id = entry.get("customer_chat_id") or order.get("customer_chat_id")
+        contact = entry.get("contact") or order.get("contact") or ""
+        if not body:
+            _send_to_roy(state, send_fn,
+                         "⚠️ Sirf text message bhej sakte ho. Photo/file relay nahi hota — text likh kar reply karo.",
+                         order_id, customer_chat_id, msg.get("message_id"))
+            return
+        if customer_chat_id:
+            target = customer_chat_id
+        elif USERNAME_RE.match(contact or ""):
+            # Customer abhi bot se juda nahi hai; username par try karo
+            # (Telegram aksar tabhi deta hai jab customer ne bot start kiya ho)
+            target = contact
+        else:
+            _send_to_roy(state, send_fn,
+                         f"📵 Is customer ka Telegram bot se juda nahi hai (Order ID: {order_id}, Contact: {contact or 'nahi diya'}).\n"
+                         "WhatsApp par baat karni hogi. Ya customer ko bolo ki website ke order wale "
+                         "\"Telegram par Order Confirm Karo\" button se bot start kare, phir yahin se baat hogi.",
+                         order_id, None, msg.get("message_id"))
+            return
+        try:
+            result = send_fn(target, f"💬 OTT MARKET — Order {order_id}\n\n{body}", None)
+        except Exception:
+            if isinstance(target, str):
+                note = (f"⚠️ Customer ko bhej nahi paya (Order ID: {order_id}). "
+                        "Customer ne abhi bot start nahi kiya hoga — use website ke "
+                        "\"Telegram par Order Confirm Karo\" button se bot start karne ko bolo, "
+                        "phir bill par reply karke bhejo.")
+            else:
+                note = (f"⚠️ Customer ko bhej nahi paya (Order ID: {order_id}). "
+                        "Ho sakta hai customer ne bot block kar diya ho.")
+            _send_to_roy(state, send_fn, note, order_id, customer_chat_id,
+                         msg.get("message_id"))
+            return
+        # Username par bhejna kaam kar gaya to asli chat_id yaad rakh lo,
+        # aage ke message seedha usi chat par jayenge
+        sent_chat_id = _result_chat_id(result)
+        if isinstance(target, str) and isinstance(sent_chat_id, int):
+            link_customer(state, order_id, sent_chat_id)
+            customer_chat_id = sent_chat_id
+        _send_to_roy(state, send_fn,
+                     f"✅ Customer ko bhej diya (Order ID: {order_id}).",
+                     order_id, customer_chat_id, msg.get("message_id"))
+        return
+
+    # ----- Customer /start order_<ORDERID> (website button se) -----
+    match = START_ORDER_RE.match(text.strip())
+    if match:
+        order_id = match.group(1).upper()
+        order = state["orders"].get(order_id)
+        if not order:
+            # Bill abhi Roy tak nahi pahuncha hoga (poller har 10 second mein
+            # aata hai) — customer ko pending mein rakho, bill aate hi
+            # record_bill use apne aap jod dega. Pehle wala pending hi
+            # chalega, dusra chat uski jagah nahi le sakta.
+            pending = state.setdefault("pending_links", {}).get(order_id)
+            if pending and pending.get("chat_id") not in (None, chat_id):
+                send_fn(chat_id,
+                        "⚠️ Ye order pehle se kisi aur Telegram chat se juda hai, isliye yahan nahi jod sakte. "
+                        "Agar ye tumhara order hai to website par diye contact se team ko batao.",
+                        None)
+                return
+            state["pending_links"][order_id] = {"chat_id": chat_id, "created_at": now}
+            state["customers"][str(chat_id)] = order_id
+            prune_state(state)
+            send_fn(chat_id,
+                    f"✅ Order mil gaya (Order ID: {order_id}). Judna pakka ho raha hai — "
+                    "ek minute ke andar yahin message kar sakte ho, OTT MARKET team yahin jawab degi. "
+                    "Apna personal number ya username share karne ki zaroorat nahi hai.",
+                    None)
+            return
+        existing = order.get("customer_chat_id")
+        if existing and existing != chat_id:
+            # Order pehle se kisi aur chat se juda hai — hijack rokne ke liye
+            # purana customer hi rakho, Roy ko bata do
+            send_fn(chat_id,
+                    "⚠️ Ye order pehle se kisi aur Telegram chat se juda hai, isliye yahan nahi jod sakte. "
+                    "Agar ye tumhara order hai to website par diye contact se team ko batao.",
+                    None)
+            _send_to_roy(state, send_fn,
+                         f"⚠️ Kisi aur ne Order {order_id} se judne ki koshish ki. "
+                         "Purana juda customer hi rakha hai, kuch badla nahi.",
+                         order_id, existing, None)
+            return
+        already = existing == chat_id
+        link_customer(state, order_id, chat_id)
+        if already:
+            send_fn(chat_id,
+                    f"✅ Aap pehle se jude ho (Order ID: {order_id}). Yahi message karo, OTT MARKET team yahin jawab degi.",
+                    None)
+        else:
+            send_fn(chat_id,
+                    f"✅ Order mil gaya (Order ID: {order_id}).\n"
+                    "Yahi message karo, OTT MARKET team yahin jawab degi. "
+                    "Apna personal number ya username share karne ki zaroorat nahi hai.",
+                    None)
+            bill_ids = order.get("bill_message_ids") or []
+            _send_to_roy(state, send_fn,
+                         f"✅ Customer jud gaya hai (Order ID: {order_id}).\n"
+                         "Bill message par reply karke baat kar sakte ho — jawab bot ki taraf se jayega.",
+                         order_id, chat_id, bill_ids[-1] if bill_ids else None)
+        return
+
+    # ----- Juda hua customer -----
+    linked_order_id = state["customers"].get(str(chat_id))
+    if linked_order_id and linked_order_id in state["orders"]:
+        if text.startswith("/start"):
+            send_fn(chat_id,
+                    f"✅ Aap jude ho (Order ID: {linked_order_id}). Yahi message karo, OTT MARKET team yahin jawab degi.",
+                    None)
+            return
+        if not _rate_ok(chat_id, now):
+            if now - _rate_warned.get(chat_id, 0) >= CUSTOMER_RATE_WINDOW:
+                _rate_warned[chat_id] = now
+                send_fn(chat_id, "⏳ Bahut saare message ho gaye. Thodi der ruk kar bhejo.", None)
+            return
+        if not body:
+            send_fn(chat_id, "ℹ️ Yahan sirf text message bhejo, photo/file nahi chalega.", None)
+            _send_to_roy(state, send_fn,
+                         f"📎 Customer ne photo/file bheja hai (Order ID: {linked_order_id}), "
+                         "jo bot relay nahi kar sakta. Customer ko text mein likhne ko bol diya hai.\n"
+                         "Jawab dene ke liye is message par reply karo.",
+                         linked_order_id, chat_id, None)
+            return
+        _send_to_roy(state, send_fn,
+                     f"💬 Customer message\nOrder ID: {linked_order_id}\n"
+                     "━━━━━━━━━━━━━━\n"
+                     f"{body}\n"
+                     "━━━━━━━━━━━━━━\n"
+                     "Jawab dene ke liye is message par reply karo.",
+                     linked_order_id, chat_id, None)
+        return
+
+    # ----- Pending customer (bill abhi nahi aaya) -----
+    pending_order_id = state["customers"].get(str(chat_id))
+    if pending_order_id and (state.get("pending_links", {}).get(pending_order_id) or {}).get("chat_id") == chat_id:
+        if _rate_ok(chat_id, now):
+            send_fn(chat_id,
+                    "⏳ Order jud raha hai, ek minute ruk kar dobara message karo. "
+                    "Judte hi yahin confirmation aayega.",
+                    None)
+        return
+
+    # ----- Ajnabi -----
+    if text.startswith("/start"):
+        if _rate_ok(chat_id, now):
+            send_fn(chat_id,
+                    "Namaste! OTT MARKET se order karne ke liye website par jao. "
+                    "Order ke baad wahan diye \"Telegram par Order Confirm Karo\" button se yahan aaoge, "
+                    "tabhi team se baat ho payegi.",
+                    None)
+    # Ajnabi ka baki message chup-chaap ignore — kisi ka data kisi aur ko kabhi nahi
+
+
+def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None):
+    """Order bot ke naye message (getUpdates) ek baar poll karke handle karo.
+    Offset state file mein save hota hai, restart par purane message
+    dobara handle nahi honge."""
+    if helper is None:
+        helper = ORDER_BOT
+
+    def send_fn(chat_id, text, reply_to=None):
+        result = send_telegram(helper, text, chat_id=chat_id, reply_to=reply_to)
+        return {"message_id": result.get("message_id"),
+                "chat_id": (result.get("chat") or {}).get("id")}
+
+    if state.get("offset") is None:
+        # Pehli baar: purane pending update ignore karo, warna relay chalu
+        # hote hi purane reply/message achanak customer ko ja sakte hain
+        data = telegram_call(bot, "getUpdates", {
+            "offset": -1, "timeout": 0, "limit": 1, "allowed_updates": ["message"],
+        })
+        results = data.get("result") or []
+        state["offset"] = (results[-1]["update_id"] + 1) if results else 0
+        save_state(state, save_path)
+        print("bot updates initialized offset=%s" % state["offset"], flush=True)
+        return True
+
+    data = telegram_call(bot, "getUpdates", {
+        "offset": state["offset"], "timeout": 0, "limit": 100,
+        "allowed_updates": ["message"],
+    })
+    for update in sorted(data.get("result") or [], key=lambda u: u.get("update_id", 0)):
+        update_id = update.get("update_id")
+        if not isinstance(update_id, int) or update_id < state["offset"]:
+            continue
+        try:
+            handle_update(update, state, send_fn)
+        except Exception as err:
+            # Ek kharab update par atke mat raho, warna wahi baar-baar chalega
+            # aur duplicate message ja sakta hai. Text log mein kabhi nahi.
+            print("bot update handle error id=%s err=%s" % (update_id, type(err).__name__), flush=True)
+        state["offset"] = update_id + 1
+        save_state(state, save_path)  # har update ke baad offset pakka save
+    return True
+
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    """Render health check / cron-job.org ping ke liye chhota sa jawab.
+    Koi secret, state ya customer data kabhi nahi dikhata."""
+
+    def do_GET(self):
+        if self.path.split("?")[0] in ("/", "/healthz"):
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    def log_message(self, *args):
+        pass  # ping ke log se log bharna nahi hai
+
+
+def start_health_server(port=None):
+    if port is None:
+        try:
+            port = int(os.environ.get("PORT") or 10000)
+        except ValueError:
+            port = 10000
+    server = ThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    print("health server listening port=%d" % port, flush=True)
+    return server
+
+
+def main():
+    missing = missing_env()
+    if missing:
+        # Sirf naam batao, value kabhi nahi. Render dashboard mein ye env
+        # vars set kiye bina relay chalu nahi hoga (fail-closed).
+        print("missing required env vars: %s" % ", ".join(missing), flush=True)
+        return 1
+    secret = relay_secret()
+    try:
+        poll_seconds = max(2, int(os.environ.get("POLL_SECONDS") or 10))
+    except ValueError:
+        poll_seconds = 10
+    start_health_server()
+    state = load_state()
+    print("ott relay started", flush=True)
+    while True:
+        # OTP pehle (login par Roy wait karta hai), phir order notifications,
+        # phir relay chat aur admin bot ke message. Sab alag try mein hain
+        # taaki ek fail ho to dusra na ruke.
+        try:
+            poll_otp_once(secret, state)
+        except Exception as err:  # keep relay alive through sleep/network hiccups
+            print("otp poll error:", type(err).__name__, flush=True)
+        try:
+            poll_notify_once(secret, state)
+        except Exception as err:
+            print("notify poll error:", type(err).__name__, flush=True)
+        try:
+            poll_bot_updates_once(state)
+        except RuntimeError as err:
+            print("bot updates poll error:", str(err)[:200], flush=True)
+        except Exception as err:
+            print("bot updates poll error:", type(err).__name__, flush=True)
+        try:
+            # Admin bot: OTP bot par Roy ke command (alag offset, alag bot)
+            poll_admin_updates_once(state, secret)
+        except RuntimeError as err:
+            print("admin bot updates poll error:", str(err)[:200], flush=True)
+        except Exception as err:
+            print("admin bot updates poll error:", type(err).__name__, flush=True)
+        time.sleep(poll_seconds)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: ott-relay
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: python relay.py
+    healthCheckPath: /healthz
+    envVars:
+      # Secret values GitHub mein kabhi nahi — Render dashboard mein
+      # haath se (ya Muse secure tareeke se) set honge. sync: false ka
+      # matlab hai Render blueprint inki value nahi mangega/overwrite karega.
+      - key: OTP_BOT_TOKEN
+        sync: false
+      - key: ORDER_BOT_TOKEN
+        sync: false
+      - key: ADMIN_OTP_RELAY_SECRET
+        sync: false
+      - key: STORE_URL
+        value: https://ott-market-store.onrender.com
+      - key: PYTHON_VERSION
+        value: "3.12.7"
