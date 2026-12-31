@@ -109,7 +109,7 @@ function bestDiscount(list) {
 }
 function bannerSlide({ cls, tag, title, sub, logos, category, search }) {
   const logoHtml = logos.map((p) => iconHtml(p)).join('');
-  return `<div class="offer-slide ${cls}" data-banner-category="${esc(category || 'All')}" data-banner-search="${esc(search || '')}" role="button" tabindex="0" aria-label="${esc(title)} — see products">
+  return `<div class="offer-slide ${esc(cls)}" data-banner-category="${esc(category || 'All')}" data-banner-search="${esc(search || '')}" role="button" tabindex="0" aria-label="${esc(title)} — see products">
     <div class="offer-text">
       <span class="offer-tag">${esc(tag)}</span>
       <h2>${esc(title)}</h2>
@@ -633,12 +633,16 @@ async function loadAccountState() {
 // Right-click/drag-save roko (basic protection; screenshot puri tarah
 // roka nahi ja sakta, scan par UPI app mein payee naam dikhega hi).
 function upiQrHtml(orderId, payment, payToken) {
+  // QR sirf data:image aur UPI link sirf upi:// ho tabhi page par jaye,
+  // taaki galat/javascript: URL innerHTML se kabhi na chale
+  const qr = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(payment.qr || '') ? payment.qr : '';
+  const upiLink = /^upi:\/\//i.test(payment.upiLink || '') ? payment.upiLink : '';
   return `<div class="qr-box">
     <h3>Pay ${money(payment.amount)} with UPI</h3>
-    ${payment.qr ? `<img class="qr-img" src="${esc(payment.qr)}" alt="UPI payment QR code" draggable="false">` : ''}
+    ${qr ? `<img class="qr-img" src="${esc(qr)}" alt="UPI payment QR code" draggable="false">` : ''}
     <p><b>Scan with any UPI app</b> (Google Pay, PhonePe, Paytm).</p>
     <p class="pay-note">Amount is already filled in the QR. After payment, enter your UTR / transaction ID below. Verification may take some time.</p>
-    <a class="btn primary full" href="${esc(payment.upiLink)}">Pay with UPI App</a>
+    ${upiLink ? `<a class="btn primary full" href="${esc(upiLink)}">Pay with UPI App</a>` : ''}
     <form data-utr-form="${esc(orderId)}" data-pay-token="${esc(payToken || '')}">
       <input placeholder="Enter UTR / transaction ID *" maxlength="30" required aria-label="UTR or transaction ID">
       <button class="btn primary full" type="submit">Submit Payment Details</button>

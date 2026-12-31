@@ -38,7 +38,35 @@ const OTP_DIRECT = !!(ADMIN_OTP_BOT_TOKEN && ADMIN_TELEGRAM_CHAT_ID);
 // Dono mode set hon to direct mode pehle chalega, relay queue khali rahegi
 const OTP_RELAY = !OTP_DIRECT && !!ADMIN_OTP_RELAY_SECRET;
 const OTP_REQUIRED = OTP_DIRECT || OTP_RELAY;
-const SIGNING_SECRET = process.env.SESSION_SECRET || TELEGRAM_WEBHOOK_SECRET || crypto.randomBytes(32).toString('hex');
+// SESSION_SECRET se backup/settings encryption key banti hai. Random fallback
+// NAHI hai: secret badla/gaya to purana encrypted data kabhi decrypt nahi hoga.
+// Production mein SESSION_SECRET na ho to server start hi nahi hoga.
+// Local dev/test mein fixed dev-only key chalegi (live data ke liye kabhi nahi).
+const SESSION_SECRET_ENV = (process.env.SESSION_SECRET || '').trim();
+if (IS_PROD && !SESSION_SECRET_ENV) {
+  console.error('SECURITY: SESSION_SECRET set nahi hai. Production server band ho raha hai. Render par SESSION_SECRET set karo (purani value hi rakho, badlo mat).');
+  process.exit(1);
+}
+if (!SESSION_SECRET_ENV) {
+  console.warn('Local mode: SESSION_SECRET set nahi hai, dev-only fixed key chal rahi hai. Live par SESSION_SECRET zaroor set karna.');
+}
+const SIGNING_SECRET = SESSION_SECRET_ENV || 'local-dev-only-not-for-production';
+
+// --- Fix 2: in-memory Map/Set ki max limit (fake request se RAM na bhare) ---
+const MEMORY_MAP_MAX = 5000;
+function capMap(map, max = MEMORY_MAP_MAX) {
+  // Nayi entry se pehle bulao: limit paar ho to sabse purani entry hatao
+  while (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+function pruneExpiredEntries(map, now) {
+  for (const [key, entry] of map) {
+    if (entry && entry.expires && entry.expires < now) map.delete(key);
+  }
+}
 const PAYMENT_ENABLED = !!(TELEGRAM_BOT_TOKEN && TELEGRAM_BOT_USERNAME && TELEGRAM_PROVIDER_TOKEN && TELEGRAM_WEBHOOK_SECRET);
 
 function adminConfigured() {
@@ -692,6 +720,7 @@ function createCustomerSession(customerId) {
   for (const [key, session] of customerSessions) {
     if (session.expires < now) customerSessions.delete(key);
   }
+  capMap(customerSessions);
   const token = crypto.randomBytes(32).toString('hex');
   const csrf = crypto.randomBytes(32).toString('hex');
   customerSessions.set(sha256(token).toString('hex'), {
@@ -1018,7 +1047,7 @@ const rateBuckets = new Map();
 function pruneRateBuckets(now) {
   // Sirf purani entries saaf karo — poora map clear karne se attacker
   // apna login/order limit bhi reset kar sakta tha
-  if (rateBuckets.size <= 10000) return;
+  if (rateBuckets.size <= MEMORY_MAP_MAX) return;
   for (const [key, bucket] of rateBuckets) {
     const fresh = bucket.filter((t) => now - t < 60 * 60 * 1000);
     if (fresh.length) rateBuckets.set(key, fresh); else rateBuckets.delete(key);
@@ -1030,6 +1059,7 @@ function rateLimitCheck(key, max, windowMs) {
   // taaki sahi login ya form ki chhoti galti se user lock na ho jaye.
   const now = Date.now();
   const bucket = (rateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+  if (!rateBuckets.has(key)) capMap(rateBuckets);
   rateBuckets.set(key, bucket);
   return bucket.length < max;
 }
@@ -1037,6 +1067,7 @@ function rateLimitHit(key) {
   const now = Date.now();
   const bucket = rateBuckets.get(key) || [];
   bucket.push(now);
+  if (!rateBuckets.has(key)) capMap(rateBuckets);
   rateBuckets.set(key, bucket);
   pruneRateBuckets(now);
 }
@@ -1060,6 +1091,7 @@ function createSession() {
   for (const [key, session] of sessions) {
     if (session.expires < now) sessions.delete(key);
   }
+  capMap(sessions);
   const token = crypto.randomBytes(32).toString('hex');
   const csrf = crypto.randomBytes(32).toString('hex');
   sessions.set(sha256(token).toString('hex'), { csrf, expires: Date.now() + SESSION_MS });
@@ -1106,12 +1138,14 @@ function createOtpChallenge(ip) {
   const now = Date.now();
   const expires = now + OTP_TTL_MS;
   const key = sha256(challengeId).toString('hex');
+  capMap(otpChallenges);
   otpChallenges.set(key, {
     otpHash: otpHash(challengeId, otp),
     expires,
     attempts: 0
   });
   if (OTP_RELAY) {
+    capMap(pendingOtpRelays);
     pendingOtpRelays.set(key, {
       challengeId,
       otp,
@@ -1661,7 +1695,7 @@ function isPaidOrder(o) {
 // Poller har ~10 second mein relay/healthz check karta hai; wo "system check"
 // alag gina jata hai, asli visitor traffic mein kabhi nahi milta.
 const SERVER_STARTED_AT = Date.now();
-const TRAFFIC_VISITOR_MAX = 50000; // Set bounded: isse zyada naye visitor nahi judenge
+const TRAFFIC_VISITOR_MAX = 5000; // Set bounded: isse zyada naye visitor nahi judenge
 const traffic = {
   totalRequests: 0,      // server start se asli (non-system) requests
   totalPageViews: 0,     // server start se page khulne ki ginati
@@ -1697,7 +1731,7 @@ function recordTraffic(req, p, ip) {
     if (minute - key >= 60) traffic.minutes.delete(key);
   }
   let bucket = traffic.minutes.get(minute);
-  if (!bucket) { bucket = { requests: 0, pageViews: 0, system: 0 }; traffic.minutes.set(minute, bucket); }
+  if (!bucket) { bucket = { requests: 0, pageViews: 0, system: 0 }; capMap(traffic.minutes, 120); traffic.minutes.set(minute, bucket); }
 
   if (isSystemRequest(p)) {
     traffic.totalSystemChecks += 1;
@@ -1832,6 +1866,10 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 429, { error: 'OTP already sent. Please wait 1 minute before asking for a new OTP.' });
       }
       const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+      if (!emailOtpChallenges.has(canon)) {
+        pruneExpiredEntries(emailOtpChallenges, Date.now());
+        capMap(emailOtpChallenges);
+      }
       emailOtpChallenges.set(canon, {
         otpHash: emailOtpHash(canon, otp),
         expires: Date.now() + EMAIL_OTP_TTL_MS,

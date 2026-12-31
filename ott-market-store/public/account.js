@@ -6,8 +6,8 @@ let otpEmail = '';
 const formStartedAt = Date.now();
 
 function esc(value) {
-  return String(value ?? '').replace(/[&<>"]/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 }
 function money(n) { return '₹' + Number(n || 0).toLocaleString('en-IN'); }
@@ -23,12 +23,15 @@ function protectQr(root) {
   });
 }
 function qrHtml(orderId, payment) {
+  // QR sirf data:image aur UPI link sirf upi:// ho tabhi page par jaye
+  const qr = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(payment.qr || '') ? payment.qr : '';
+  const upiLink = /^upi:\/\//i.test(payment.upiLink || '') ? payment.upiLink : '';
   return `<div class="qr-box">
     <h3>Pay ${money(payment.amount)} with UPI</h3>
-    ${payment.qr ? `<img class="qr-img" src="${esc(payment.qr)}" alt="UPI payment QR code" draggable="false">` : ''}
+    ${qr ? `<img class="qr-img" src="${esc(qr)}" alt="UPI payment QR code" draggable="false">` : ''}
     <p><b>Scan with any UPI app</b> (Google Pay, PhonePe, Paytm).</p>
     <p class="pay-note">Amount is already filled in the QR. After payment, enter your UTR / transaction ID below. Verification may take some time.</p>
-    <a class="btn primary full" href="${esc(payment.upiLink)}">Pay with UPI App</a>
+    ${upiLink ? `<a class="btn primary full" href="${esc(upiLink)}">Pay with UPI App</a>` : ''}
     <form class="utr-form" data-utr-form="${esc(orderId)}">
       <input placeholder="Enter UTR / transaction ID *" maxlength="30" required aria-label="UTR or transaction ID">
       <button class="btn primary full" type="submit">Submit Payment Details</button>

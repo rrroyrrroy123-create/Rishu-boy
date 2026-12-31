@@ -228,10 +228,10 @@ document.getElementById('productForm').addEventListener('submit', async (e) => {
 function contactHtml(contact) {
   const value = String(contact || '');
   if (/^\+91[6-9]\d{9}$/.test(value)) {
-    return `<a class="contact-link" href="https://wa.me/${esc(value.slice(1))}" target="_blank" rel="noopener">${esc(value)}</a>`;
+    return `<a class="contact-link" href="https://wa.me/${encodeURIComponent(value.slice(1))}" target="_blank" rel="noopener">${esc(value)}</a>`;
   }
   if (/^@[A-Za-z][A-Za-z0-9_]{4,31}$/.test(value)) {
-    return `<a class="contact-link" href="https://t.me/${esc(value.slice(1))}" target="_blank" rel="noopener">${esc(value)}</a>`;
+    return `<a class="contact-link" href="https://t.me/${encodeURIComponent(value.slice(1))}" target="_blank" rel="noopener">${esc(value)}</a>`;
   }
   return esc(value);
 }
@@ -297,11 +297,12 @@ document.getElementById('orderList').addEventListener('change', async (e) => {
 // ---------- Promo codes ----------
 let promosCache = [];
 function promoText(x) {
-  const off = x.type === 'percent' ? `${x.value}% OFF` : `₹${x.value} OFF`;
+  const num = (v) => Number(v) || 0;
+  const off = x.type === 'percent' ? `${num(x.value)}% OFF` : `₹${num(x.value)} OFF`;
   const parts = [off];
-  if (x.minOrder > 0) parts.push(`on orders ₹${x.minOrder}+`);
-  if (x.maxDiscount > 0) parts.push(`max ₹${x.maxDiscount}`);
-  parts.push(`used ${x.usedCount || 0}${x.useLimit > 0 ? `/${x.useLimit}` : ''} times`);
+  if (num(x.minOrder) > 0) parts.push(`on orders ₹${num(x.minOrder)}+`);
+  if (num(x.maxDiscount) > 0) parts.push(`max ₹${num(x.maxDiscount)}`);
+  parts.push(`used ${num(x.usedCount)}${num(x.useLimit) > 0 ? `/${num(x.useLimit)}` : ''} times`);
   if (x.expiresAt) parts.push(`expires ${new Date(x.expiresAt).toLocaleDateString('en-IN')}`);
   if (x.active === false) parts.push('OFF');
   return parts.join(' · ');
