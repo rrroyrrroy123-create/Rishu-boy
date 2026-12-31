@@ -478,6 +478,10 @@ async function restoreStoreBackupIfSeed() {
         backupState.restoredAt = new Date().toISOString();
         backupState.restoredCounts = dbCounts();
         console.log(`Store backup restored: orders=${dbCounts().orders} customers=${dbCounts().customers} promos=${dbCounts().promos} products=${dbCounts().products}`);
+        // Restore ke baad taaza backup bhej do: agar restore purane DM
+        // fallback se aaya hai to storage channel par bhi current data
+        // pin ho jayega, agli baar restore wahi se hoga.
+        scheduleStoreBackup(20000);
         return;
       } catch (err) {
         console.error(`Store backup restore attempt ${attempt} failed: ${String(err && err.message || err).slice(0, 160)}`);
