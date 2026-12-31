@@ -122,3 +122,26 @@ The site reads a single `DATABASE_URL` env var and works with any Postgres:
   (secret stored server-side, masked, never shown again), or set Railway
   env `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`. It works immediately,
   no redeploy. Until then the button says Google login is being set up.
+
+## Gmail OTP login (same system as the OTT MARKET store)
+
+- Login/signup pages show **Gmail OTP** first: the user enters a Gmail
+  address, a 6-digit OTP is emailed to that Gmail, and sign-in happens
+  only after the correct OTP. New user = account + ₹10 welcome bonus
+  (once). Existing user with the same Gmail (dots/+tag variants count as
+  the same account) logs into the same wallet — no double bonus.
+  Email + password stays as backup; Google button is unchanged.
+  Remember-me (90-day cookie) works with OTP login too.
+- Fake/temp mail is blocked: only `@gmail.com` / `@googlemail.com`, a
+  disposable-domain blocklist, OTP expires in 5 minutes, only its HMAC
+  hash is stored, 5 wrong tries close the OTP, 60-second resend gap,
+  per-IP/per-email rate limits, and a honeypot + fast-form bot check.
+- One-time setup by Roy: `/admin` → **📧 Email OTP (Gmail sign-in)** —
+  pick the provider (Brevo / Resend / SendGrid / SMTP), paste the API
+  key, fill the sender email (a verified sender in that provider) and
+  sender name, then Save. The key is stored encrypted in the DB and
+  shown only masked; it must never be shared in chat. Env fallback:
+  `EMAIL_PROVIDER`, `EMAIL_API_KEY`, `EMAIL_FROM` (plus `SMTP_*`).
+  Status shows **Ready** / **Not set**; saving turns OTP on immediately,
+  no redeploy. Until the key is set, the OTP button says email sign-in
+  is being set up and email + password login keeps working.

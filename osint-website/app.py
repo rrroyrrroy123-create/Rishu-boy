@@ -52,6 +52,24 @@ SITE_URL = (os.environ.get("SITE_URL") or
 # hai aur email-password login normal chalta rehta hai.
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+# Gmail OTP login (OTT MARKET store wala hi system): provider + API key
+# Roy admin panel ke "Email OTP" section mein dalta hai (key DB mein
+# encrypted, masked dikhti hai, chat/report mein kabhi nahi) ya Railway
+# env EMAIL_PROVIDER / EMAIL_API_KEY / EMAIL_FROM mein. Key set na ho to
+# OTP button "being set up" bolta hai aur email-password login chalta hai.
+EMAIL_PROVIDER = os.environ.get("EMAIL_PROVIDER", "").strip().lower()
+EMAIL_API_KEY = os.environ.get("EMAIL_API_KEY", "").strip()
+EMAIL_FROM = os.environ.get("EMAIL_FROM", "").strip()
+EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", "").strip()
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_PORT = os.environ.get("SMTP_PORT", "").strip()
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASS = os.environ.get("SMTP_PASS", "")
+SMTP_SECURE = os.environ.get("SMTP_SECURE", "").strip() == "1"
+# Sirf local test ke liye: live par DATABASE_URL hota hai, isliye wahan
+# mock kabhi chalu nahi ho sakta aur asal OTP email hi jayega.
+EMAIL_OTP_MOCK = (os.environ.get("EMAIL_OTP_MOCK", "").strip() == "1"
+                  and not os.environ.get("DATABASE_URL", "").strip())
 BACKUP_HOUR_IST = 3  # roz subah 3 baje IST (service late uthe to catch-up)
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 LOCK = threading.Lock()
@@ -116,7 +134,11 @@ SEED = {
                  "tagline": "Public information lookups, one simple wallet.",
                  "support": "@rishudark", "telegram": "https://t.me/rishudark",
                  "instagram": "", "upi_id": "", "welcome_bonus": "10",
-                 "google_client_id": "", "google_client_secret": ""},
+                 "google_client_id": "", "google_client_secret": "",
+                 "email_provider": "", "email_api_key_enc": "",
+                 "email_from": "", "email_from_name": "",
+                 "smtp_host": "", "smtp_port": "587", "smtp_user": "",
+                 "smtp_pass_enc": "", "smtp_secure": ""},
 }
 
 def now_iso():
@@ -1124,6 +1146,293 @@ def google_button_html(signup, bonus):
             f'<span>{label}</span></a>'
             '<div class="divider"><span>or use email &amp; password</span></div>')
 
+# ---------------- Gmail OTP login (OTT MARKET store wala standard) ----------------
+# Sirf asli Gmail chalega: temp/disposable mail block, ek Gmail = ek
+# account (dots/+tag wale roop bhi wahi account), OTP 5 minute, server
+# par sirf HMAC hash, galat try limit, resend gap, rate limit, honeypot.
+DISPOSABLE_DOMAINS = {
+    'tempmail.com', 'temp-mail.org', 'temp-mail.io', '10minutemail.com',
+    '10minutemail.net', 'guerrillamail.com', 'guerrillamail.net',
+    'guerrillamail.org', 'sharklasers.com', 'mailinator.com',
+    'mailinator.net', 'yopmail.com', 'yopmail.net', 'throwawaymail.com',
+    'fakeinbox.com', 'getnada.com', 'nada.email', 'maildrop.cc',
+    'dispostable.com', 'mintemail.com', 'mytemp.email', 'tempmailo.com',
+    'tempinbox.com', 'burnermail.io', 'mailnesia.com', 'trashmail.com',
+    'trashmail.net', 'wegwerfmail.de', 'emailondeck.com', 'moakt.com',
+    'mohmal.com', 'anonbox.net', 'spamgourmet.com', 'mailcatch.com',
+    'inboxbear.com', 'fakemail.net', 'generator.email',
+    'tempmailaddress.com', 'disposablemail.com', 'mailtemp.net',
+    'tmpmail.org', 'tmpmail.net', 'tmail.ws', 'luxusmail.org',
+    'mailforspam.com', 'spambox.us', 'tempmail.plus', 'fexpost.com',
+    'mailbox.in.ua', 'dropmail.me', 'harakirimail.com', 'inboxkitten.com',
+    'getairmail.com'}
+EMAIL_OTP_TTL = 300        # 5 minute
+EMAIL_OTP_MAX_TRIES = 5    # itni galat try par OTP band
+EMAIL_OTP_RESEND_GAP = 60  # dobara OTP mangne se pehle 1 minute
+_email_otp_challenges = {}  # canonical email -> {hash, exp, tries, last_sent, name}
+_email_otp_req_hits = {}    # "ip:.." / "email:.." -> [timestamps]
+_email_otp_verify_hits = {}  # ip -> [timestamps]
+
+def normalize_email(raw):
+    email = str(raw or "").strip().lower()[:120]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._%+-]*@[a-z0-9.-]+\.[a-z]{2,}", email):
+        return None
+    return email
+
+def canonical_email(email):
+    """Gmail ki pehchan: dots aur +tag hata kar ek hi account, taaki ek
+    hi Gmail se kai account (aur kai welcome bonus) na ban sakein."""
+    local, _, domain = str(email or "").partition("@")
+    if domain in ("gmail.com", "googlemail.com"):
+        return local.split("+")[0].replace(".", "") + "@gmail.com"
+    return str(email or "")
+
+def email_login_check(raw):
+    """Wapas (email, canonical, error). Error khali = Gmail theek hai."""
+    email = normalize_email(raw)
+    if not email:
+        return None, None, "Please enter a correct email address."
+    domain = email.split("@")[1]
+    if domain in DISPOSABLE_DOMAINS:
+        return None, None, ("Temporary email addresses are not allowed. "
+                            "Please use your real Gmail address.")
+    if domain not in ("gmail.com", "googlemail.com"):
+        return None, None, ("Only Gmail addresses can sign in with OTP. "
+                            "Please use your Gmail address "
+                            "(like yourname@gmail.com).")
+    canon = canonical_email(email)
+    if len(canon.split("@")[0]) < 1:
+        return None, None, "Please enter a correct Gmail address."
+    return email, canon, ""
+
+def find_user_by_email(d, email):
+    """Account dhundo email ke canonical roop se (dots/+tag = wahi user,
+    wallet/bonus dobara nahi banta)."""
+    canon = canonical_email(str(email or "").strip().lower())
+    if "@" not in canon:
+        return None
+    return next((x for x in d["users"]
+                 if "@" in str(x.get("id", ""))
+                 and canonical_email(x["id"]) == canon), None)
+
+def _settings_secret_base():
+    # Admin panel wali keys isi se encrypt hoti hain. SECRET_KEY env ho
+    # to wahi, warna BACKUP_KEY (dono Railway env mein pakke rehte hain,
+    # redeploy par nahi badalte). Dono na hon to is process ka SECRET —
+    # restart par key dobara dalni padegi, crash kabhi nahi hoga.
+    return (os.environ.get("SECRET_KEY", "").strip() or BACKUP_KEY
+            or SECRET)
+
+def encrypt_secret(plain):
+    """Admin panel ki key DB mein encrypted save hoti hai, plain kabhi
+    nahi (ChaCha20 + HMAC, backup wala hi tareeka)."""
+    if not plain:
+        return ""
+    base = _settings_secret_base().encode()
+    enc_key = hashlib.sha256(b"rishu-osint-settings-enc:" + base).digest()
+    mac_key = hashlib.sha256(b"rishu-osint-settings-mac:" + base).digest()
+    nonce = secrets.token_bytes(12)
+    cipher = _chacha20(enc_key, nonce, str(plain).encode())
+    mac = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+    b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
+    return ".".join(["v1", b64(nonce), b64(mac), b64(cipher)])
+
+def decrypt_secret(stored):
+    if not stored or not isinstance(stored, str):
+        return ""
+    parts = stored.split(".")
+    if len(parts) != 4 or parts[0] != "v1":
+        return ""
+    try:
+        pad = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+        nonce, mac, cipher = pad(parts[1]), pad(parts[2]), pad(parts[3])
+        base = _settings_secret_base().encode()
+        enc_key = hashlib.sha256(b"rishu-osint-settings-enc:" + base).digest()
+        mac_key = hashlib.sha256(b"rishu-osint-settings-mac:" + base).digest()
+        expected = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+        if len(nonce) != 12 or not hmac.compare_digest(mac, expected):
+            return ""  # secret badal gaya ho to key dobara dalni padegi
+        return _chacha20(enc_key, nonce, cipher).decode()
+    except Exception:
+        return ""
+
+def mask_secret(plain):
+    return ("••••" + str(plain)[-4:]) if plain else ""
+
+def email_settings(d):
+    """Email OTP setup ka asal roop: admin panel wali value pehle, khali
+    ho to env fallback (EMAIL_PROVIDER / EMAIL_API_KEY / EMAIL_FROM)."""
+    s = d["settings"]
+    try:
+        port = int(str(s.get("smtp_port", "")).strip() or SMTP_PORT or 587)
+    except ValueError:
+        port = 587
+    return {
+        "provider": (str(s.get("email_provider", "")).strip().lower()
+                     or EMAIL_PROVIDER),
+        "api_key": decrypt_secret(s.get("email_api_key_enc", "")) or EMAIL_API_KEY,
+        "from": str(s.get("email_from", "")).strip() or EMAIL_FROM,
+        "from_name": (str(s.get("email_from_name", "")).strip()
+                      or EMAIL_FROM_NAME
+                      or str(s.get("site_name", "Rishu OSINT"))),
+        "smtp_host": str(s.get("smtp_host", "")).strip() or SMTP_HOST,
+        "smtp_port": min(65535, max(1, port)),
+        "smtp_user": str(s.get("smtp_user", "")).strip() or SMTP_USER,
+        "smtp_pass": decrypt_secret(s.get("smtp_pass_enc", "")) or SMTP_PASS,
+        "smtp_secure": str(s.get("smtp_secure", "")).strip() == "1" or SMTP_SECURE,
+    }
+
+def email_otp_ready(d):
+    if EMAIL_OTP_MOCK:
+        return True
+    s = email_settings(d)
+    if not normalize_email(s["from"]):
+        return False
+    if s["provider"] in ("brevo", "resend", "sendgrid"):
+        return bool(s["api_key"])
+    if s["provider"] == "smtp":
+        return bool(s["smtp_host"] and s["smtp_user"] and s["smtp_pass"])
+    return False
+
+def _email_otp_hash(canon, otp):
+    return hmac.new(SECRET.encode(), f"email-otp:{canon}:{otp}".encode(),
+                    hashlib.sha256).hexdigest()
+
+def _rate_peek(store, key, limit, window):
+    now = time.time()
+    hits = [t for t in store.get(key, []) if now - t < window]
+    store[key] = hits
+    return len(hits) < limit
+
+def _rate_hit(store, key, window):
+    now = time.time()
+    hits = [t for t in store.get(key, []) if now - t < window]
+    hits.append(now)
+    store[key] = hits
+    if len(store) > 1000:  # memory bounded rakho
+        for k in [k for k, v in store.items()
+                  if not v or now - v[-1] >= window]:
+            store.pop(k, None)
+
+def _send_otp_email(d, to_email, otp):
+    """OTP email bhejo: Brevo / Resend / SendGrid API key se, ya SMTP.
+    Key kabhi log nahi hoti. True = bhej diya."""
+    if EMAIL_OTP_MOCK:
+        return True  # sirf local test, asal email nahi jata
+    s = email_settings(d)
+    site = str(d["settings"].get("site_name", "Rishu OSINT"))
+    subject = f"{otp} is your {site} sign-in code"
+    text = (f"Hello,\n\nYour {site} sign-in code is: {otp}\n\n"
+            "This code will expire in 5 minutes. If you did not ask for "
+            "this code, please ignore this email and do not share the "
+            f"code with anyone.\n\n- {site}")
+    try:
+        if s["provider"] == "smtp":
+            import smtplib
+            from email.message import EmailMessage
+            msg = EmailMessage()
+            msg["From"] = f"{s['from_name']} <{s['from']}>"
+            msg["To"] = to_email
+            msg["Subject"] = subject
+            msg.set_content(text)
+            if s["smtp_secure"] or s["smtp_port"] == 465:
+                server = smtplib.SMTP_SSL(s["smtp_host"], s["smtp_port"],
+                                          timeout=12)
+            else:
+                server = smtplib.SMTP(s["smtp_host"], s["smtp_port"],
+                                      timeout=12)
+                server.starttls()
+            with server:
+                server.login(s["smtp_user"], s["smtp_pass"])
+                server.send_message(msg)
+            return True
+        if s["provider"] == "brevo":
+            url = "https://api.brevo.com/v3/smtp/email"
+            headers = {"Content-Type": "application/json",
+                       "api-key": s["api_key"]}
+            body = {"sender": {"name": s["from_name"], "email": s["from"]},
+                    "to": [{"email": to_email}], "subject": subject,
+                    "textContent": text}
+        elif s["provider"] == "resend":
+            url = "https://api.resend.com/emails"
+            headers = {"Content-Type": "application/json",
+                       "Authorization": "Bearer " + s["api_key"]}
+            body = {"from": f"{s['from_name']} <{s['from']}>",
+                    "to": [to_email], "subject": subject, "text": text}
+        elif s["provider"] == "sendgrid":
+            url = "https://api.sendgrid.com/v3/mail/send"
+            headers = {"Content-Type": "application/json",
+                       "Authorization": "Bearer " + s["api_key"]}
+            body = {"personalizations": [{"to": [{"email": to_email}]}],
+                    "from": {"email": s["from"], "name": s["from_name"]},
+                    "subject": subject,
+                    "content": [{"type": "text/plain", "value": text}]}
+        else:
+            return False
+        req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                     headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=12) as r:
+            return 200 <= r.status < 300
+    except Exception as e:
+        print("otp email send failed:", type(e).__name__, flush=True)
+        return False
+
+def email_otp_login_user(d, email, name=""):
+    """OTP verify ke baad user dhundo/banao. Returns (uid, is_new, bonus).
+    Purana user (dots/+tag wala roop bhi) usi account/wallet mein login
+    hota hai, bonus dobara nahi. Naya user = account + welcome bonus
+    (sirf ek baar). Caller ko LOCK ke andar load/save karna hai."""
+    canon = canonical_email(email)
+    me = find_user_by_email(d, email)
+    if me is not None:
+        if not me.get("name") and name:
+            me["name"] = name[:60]
+        if "google" not in str(me.get("auth", "")):
+            me["auth"] = "email-otp+password" if me.get("hash") else "email-otp"
+        return me["id"], False, 0
+    # Naya account: id = canonical Gmail. Password random hai (kisi ko
+    # pata nahi), password-login is account par kaam nahi karega.
+    salt, h = hash_pw(secrets.token_urlsafe(32))
+    bonus = welcome_bonus_paise(d)
+    d["users"].append({"id": canon,
+                       "name": (name or canon.split("@")[0])[:60],
+                       "salt": salt, "hash": h, "plan": "free",
+                       "wallet_paise": bonus, "bonus_given": True,
+                       "auth": "email-otp"})
+    d["transactions"].append({"id": secrets.token_hex(4), "user": canon,
+                              "amount": bonus, "type": "bonus",
+                              "note": "Welcome bonus (Gmail OTP sign up)",
+                              "time": now_iso()})
+    return canon, True, bonus
+
+def email_otp_form_html(d, signup, bonus):
+    """Login/signup page par Gmail OTP wala hissa. Key set na ho to
+    button saaf bolta hai email sign-in is being set up."""
+    ready = email_otp_ready(d)
+    form_ts = int(time.time() * 1000)
+    note = ("" if ready else
+            '<p class="banner banner-blue">📧 Email sign-in is being set '
+            'up. Please sign in with email and password for now.</p>')
+    label = (f"Sign up with Gmail OTP &amp; get {bonus} bonus" if signup
+             else "Send OTP to my Gmail") if ready else \
+        "Email sign-in is being set up"
+    return f"""{note}
+<form method="post" action="/auth/email-otp/request">
+<input type="hidden" name="next" value="{'signup' if signup else 'login'}">
+<input type="hidden" name="form_ts" value="{form_ts}">
+<label style="display:none">Website<input name="website" tabindex="-1" autocomplete="off"></label>
+{'<label>Your name<input name="name"></label>' if signup else ''}
+<label>Your Gmail address<input name="email" type="email" required
+placeholder="yourname@gmail.com" autocomplete="email"></label>
+<label style="display:flex;gap:8px;align-items:center;font-weight:400">
+<input type="checkbox" name="remember" value="1" checked style="width:auto;margin:0">
+Remember me — agli baar automatic login (90 din)</label>
+<button class="btn" style="width:100%">📧 {label}</button>
+<p class="small">We will send a 6-digit OTP to your Gmail. Only Gmail
+addresses work — temporary email is not allowed. The OTP is valid for
+5 minutes.</p></form>
+<div class="divider"><span>or</span></div>"""
+
 CSS = """
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,'Segoe UI',Roboto,Arial,sans-serif;background:#eef3fa;color:#14213d}
 a{color:#0b5ed7;text-decoration:none}h1,h2,h3{color:#0a1f44}
@@ -1315,7 +1624,7 @@ LEGAL = {
         "Lookups are charged per use from your prepaid wallet at the price shown before you run them. Prices can change; the price shown at the time of the lookup applies.",
         "Results come from public sources and are provided as-is. We do not guarantee that third-party data is complete or up to date."]),
     "privacy": ("Privacy Policy", [
-        "We store your account ID, name, hashed password, wallet balance, lookup history and wallet transactions so the service can work. If you sign in with Google, we receive your Google name and verified email to create or link your account; we never see your Google password.",
+        "We store your account ID, name, hashed password, wallet balance, lookup history and wallet transactions so the service can work. If you sign in with Google, we receive your Google name and verified email to create or link your account; we never see your Google password. If you sign in with a Gmail OTP, we send a one-time code to your Gmail address to verify it is yours; the code itself is stored only as a secure hash and expires in 5 minutes.",
         "Passwords are stored only as secure hashes. API keys used by connected tools stay on the server and are never shown to users.",
         "We do not sell your data. Lookup inputs are saved in your own history so you can see past charges and refunds.",
         "For any privacy question, contact support from the footer links."]),
@@ -1466,6 +1775,8 @@ document.querySelectorAll('.tool-card').forEach(c=>c.style.display=c.dataset.nam
             body = f"""<div class="box"><h2>{'Create your account' if signup else 'Welcome back'}</h2>
 {f'<p class="banner">🎁 Sign up and get <b>{bonus} welcome bonus</b> in your wallet, free.</p>' if signup else ''}
 {f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
+{f'<p class="ok">{esc(q["msg"])}</p>' if q.get("msg") else ''}
+{email_otp_form_html(d, signup, bonus)}
 {google_button_html(signup, bonus)}
 <form method="post" action="{path}">
 {'<label>Your name<input name="name" required></label>' if signup else ''}
@@ -1563,6 +1874,35 @@ Remember me — agli baar automatic login (90 din)</label>
                     if is_new else "/services")
             return self.redirect(
                 dest, [self.user_session_cookie(uid, True), clear])
+        if path == "/auth/email-otp":
+            email, _canon, err = email_login_check(q.get("email", ""))
+            if err:
+                return self.redirect("/login?err=" + quote(err))
+            remember = "1" if q.get("remember") == "1" else ""
+            name = str(q.get("name", ""))[:60]
+            body = f"""<div class="box"><h2>Enter Gmail OTP</h2>
+{f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
+{f'<p class="ok">{esc(q["msg"])}</p>' if q.get("msg") else ''}
+<p class="small">A 6-digit OTP has been sent to <b>{esc(email)}</b>.
+It will expire in 5 minutes. Please also check the Spam / Promotions folder.</p>
+<form method="post" action="/auth/email-otp/verify">
+<input type="hidden" name="email" value="{esc(email)}">
+<input type="hidden" name="name" value="{esc(name)}">
+<input type="hidden" name="remember" value="{remember}">
+<label>OTP<input name="otp" inputmode="numeric" autocomplete="one-time-code"
+pattern="[0-9]{{6}}" maxlength="6" required autofocus
+placeholder="6-digit OTP"></label>
+<button class="btn" style="width:100%">Verify &amp; Sign In</button></form>
+<form method="post" action="/auth/email-otp/request" style="margin-top:14px">
+<input type="hidden" name="next" value="verify">
+<input type="hidden" name="form_ts" value="{int(time.time() * 1000) - 5000}">
+<input type="hidden" name="email" value="{esc(email)}">
+<input type="hidden" name="name" value="{esc(name)}">
+<input type="hidden" name="remember" value="{remember}">
+<label style="display:none">Website<input name="website" tabindex="-1" autocomplete="off"></label>
+<button class="btn btn2" style="width:100%">Resend OTP</button></form>
+<p class="small">Wrong Gmail? <a href="/login">Go back to Sign In</a></p></div>"""
+            return self.send_html(page("Gmail OTP", body, d, user))
         if path == "/logout":
             return self.redirect("/", "user_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
         if path == "/wallet":
@@ -1738,6 +2078,14 @@ pattern="[0-9]{{6}}" maxlength="6" required autofocus></label>
             f"<td>{esc(x.get('method',''))}</td><td>{esc(x.get('ip',''))}</td></tr>"
             for x in reversed((d.get("admin_logins") or [])[-20:])) or \
             '<tr><td colspan="3">No admin login has been recorded yet.</td></tr>'
+        es = email_settings(d)
+        email_ready = email_otp_ready(d)
+        provider_options = "".join(
+            f'<option value="{p}"{" selected" if es["provider"] == p else ""}>'
+            f'{label}</option>'
+            for p, label in [("", "Select provider"), ("brevo", "Brevo"),
+                             ("resend", "Resend"),
+                             ("sendgrid", "SendGrid"), ("smtp", "SMTP")])
         return f"""<h1>Admin panel</h1>
 <p class="small">{len(d['users'])} users · wallet total {fmt_money(total_wallet)} ·
 {len(pending)} pending top-ups · {d['lookups']} successful lookups ·
@@ -1798,6 +2146,34 @@ Google login starts working at once — no redeploy needed. Never share the secr
 <label>Google Client ID<input name="google_client_id" value="{esc(s.get('google_client_id',''))}" placeholder="1234567890-abc.apps.googleusercontent.com"></label>
 <label>Google Client secret<input type="password" name="google_client_secret" placeholder="{'Saved (hidden) — leave empty to keep it' if s.get('google_client_secret') else 'Paste client secret'}"></label>
 <button class="btn">Save Google login settings</button></form>
+</div>
+<h2>📧 Email OTP (Gmail sign-in)</h2>
+<div class="card">
+<p class="small">Status: <b>{'Ready — users can sign in with a Gmail OTP' if email_ready else 'Not set — email sign-in is being set up, email &amp; password login is working'}</b></p>
+<p class="small">Users enter their Gmail on the Sign In / Sign Up page and
+get a 6-digit OTP on that Gmail. Only Gmail addresses work — temporary
+email is blocked, and one Gmail means one account. To turn it on, pick
+the provider (for example <b>Brevo</b>), paste the <b>API key</b>, fill
+the <b>sender email</b> (it must be a verified sender in that provider)
+and save. Gmail OTP starts working at once — no redeploy needed.
+The key is stored encrypted and shown only masked here.
+Never share the key in chat.</p>
+<form method="post" action="/admin/email-settings">
+<div class="grid">
+<label>Email provider<select name="email_provider">{provider_options}</select></label>
+<label>Sender email<input name="email_from" value="{esc(es['from'])}" placeholder="yourname@gmail.com"></label>
+<label>Sender name<input name="email_from_name" value="{esc(es['from_name'])}" placeholder="Rishu OSINT"></label></div>
+<label>API key<input type="password" name="email_api_key" placeholder="{'Saved (' + mask_secret(es['api_key']) + ') — leave empty to keep it' if es['api_key'] else 'Paste API key (masked after save)'}"></label>
+<p class="small">SMTP only (leave empty for Brevo / Resend / SendGrid):</p>
+<div class="grid">
+<label>SMTP host<input name="smtp_host" value="{esc(es['smtp_host'])}" placeholder="smtp.example.com"></label>
+<label>SMTP port<input name="smtp_port" value="{es['smtp_port']}"></label>
+<label>SMTP user<input name="smtp_user" value="{esc(es['smtp_user'])}"></label></div>
+<label>SMTP password<input type="password" name="smtp_pass" placeholder="{'Saved (' + mask_secret(es['smtp_pass']) + ') — leave empty to keep it' if es['smtp_pass'] else 'Paste SMTP password'}"></label>
+<label style="display:flex;gap:8px;align-items:center;font-weight:400">
+<input type="checkbox" name="smtp_secure" value="1" {'checked' if es['smtp_secure'] else ''} style="width:auto;margin:0">
+SMTP uses direct SSL (port 465)</label>
+<button class="btn">Save Email OTP settings</button></form>
 </div>
 <h2>🔐 Backup &amp; Restore</h2>
 <div class="card">
@@ -1959,6 +2335,111 @@ backup will be removed.</p>
             safe = [{"field": esc(r["field"]), "value": esc(r["value"])} for r in rows_out]
             return self.send_json({"ok": True, "rows": safe, "raw": raw,
                                    "charged": fmt_money(price), "balance": fmt_money(balance)})
+        if path == "/auth/email-otp/request":
+            nxt = str(f.get("next", "login"))
+            back = "/signup" if nxt == "signup" else "/login"
+            email_raw = str(f.get("email", ""))
+            name = str(f.get("name", "")).strip()[:60]
+            remember = "1" if f.get("remember") == "1" else ""
+            def otp_fail(msg):
+                if nxt == "verify":
+                    return self.redirect(
+                        "/auth/email-otp?email=" + quote(email_raw)
+                        + "&remember=" + remember + "&name=" + quote(name)
+                        + "&err=" + quote(msg))
+                return self.redirect(back + "?err=" + quote(msg))
+            # Bot protection: honeypot bhara ho ya form palak jhapakte
+            # bhar diya gaya ho (2 second se kam) to OTP mat bhejo
+            try:
+                form_ms = time.time() * 1000 - int(f.get("form_ts") or 0)
+            except (TypeError, ValueError):
+                form_ms = -1
+            if str(f.get("website", "")).strip() or 0 <= form_ms < 2000:
+                return otp_fail("Your request could not be completed. "
+                                "Please refresh the page and try again.")
+            email, canon, err = email_login_check(email_raw)
+            if err:
+                return otp_fail(err)
+            with LOCK:
+                d = load()
+            if not email_otp_ready(d):
+                return otp_fail("Email sign-in is being set up. Please "
+                                "sign in with email and password for now.")
+            ip_key = "ip:" + self.client_ip()
+            email_key = "email:" + canon
+            if (not _rate_peek(_email_otp_req_hits, ip_key, 10, 3600)
+                    or not _rate_peek(_email_otp_req_hits, email_key, 5, 3600)):
+                return otp_fail("Too many OTP requests. Please try again "
+                                "after one hour.")
+            now = time.time()
+            for c in [c for c, v in _email_otp_challenges.items()
+                      if v["exp"] < now]:
+                _email_otp_challenges.pop(c, None)
+            existing = _email_otp_challenges.get(canon)
+            if existing and now - existing["last_sent"] < EMAIL_OTP_RESEND_GAP:
+                return otp_fail("OTP already sent. Please wait 1 minute "
+                                "before asking for a new OTP.")
+            otp = f"{secrets.randbelow(1000000):06d}"
+            _email_otp_challenges[canon] = {
+                "hash": _email_otp_hash(canon, otp),
+                "exp": now + EMAIL_OTP_TTL, "tries": 0,
+                "last_sent": now, "name": name}
+            if not _send_otp_email(d, email, otp):
+                _email_otp_challenges.pop(canon, None)
+                return otp_fail("We could not send the OTP email right "
+                                "now. Please try again after some time.")
+            _rate_hit(_email_otp_req_hits, ip_key, 3600)
+            _rate_hit(_email_otp_req_hits, email_key, 3600)
+            return self.redirect(
+                "/auth/email-otp?email=" + quote(email)
+                + "&remember=" + remember + "&name=" + quote(name)
+                + "&msg=" + quote("OTP sent to your Gmail. It is valid "
+                                  "for 5 minutes."))
+        if path == "/auth/email-otp/verify":
+            email, canon, err = email_login_check(f.get("email", ""))
+            name = str(f.get("name", "")).strip()[:60]
+            remember = f.get("remember") == "1"
+            if err:
+                return self.redirect("/login?err=" + quote(err))
+            def verify_fail(msg):
+                return self.redirect(
+                    "/auth/email-otp?email=" + quote(email)
+                    + "&remember=" + ("1" if remember else "")
+                    + "&name=" + quote(name) + "&err=" + quote(msg))
+            ip = self.client_ip()
+            if not _rate_peek(_email_otp_verify_hits, ip, 20, 900):
+                return verify_fail("Too many wrong OTP tries. Please try "
+                                   "again after 15 minutes.")
+            ch = _email_otp_challenges.get(canon)
+            if not ch or ch["exp"] < time.time():
+                _email_otp_challenges.pop(canon, None)
+                return verify_fail("The OTP has expired. Please ask for "
+                                   "a new OTP.")
+            otp = re.sub(r"\s", "", str(f.get("otp", "")))
+            if not (re.fullmatch(r"\d{6}", otp)
+                    and hmac.compare_digest(_email_otp_hash(canon, otp),
+                                            ch["hash"])):
+                _rate_hit(_email_otp_verify_hits, ip, 900)
+                ch["tries"] += 1
+                if ch["tries"] >= EMAIL_OTP_MAX_TRIES:
+                    _email_otp_challenges.pop(canon, None)
+                    return verify_fail("Too many wrong OTP tries. This OTP "
+                                       "is now closed. Please ask for a "
+                                       "new OTP.")
+                time.sleep(0.4)
+                return verify_fail(
+                    f"Wrong OTP. Tries left: "
+                    f"{EMAIL_OTP_MAX_TRIES - ch['tries']}.")
+            _email_otp_challenges.pop(canon, None)  # OTP ek hi baar chalega
+            with LOCK:
+                d = load()
+                uid, is_new, bonus = email_otp_login_user(
+                    d, email, ch.get("name") or name)
+                save(d)
+            dest = ("/wallet?msg=" + quote(
+                        f"Welcome! {fmt_money(bonus)} bonus added to your wallet.")
+                    if is_new else "/services")
+            return self.redirect(dest, self.user_session_cookie(uid, remember))
         if path == "/signup":
             if not _rate_ok(_user_auth_hits, self.client_ip(), 10):
                 return self.redirect("/signup?err=" + quote(
@@ -1971,7 +2452,7 @@ backup will be removed.</p>
                 return self.redirect("/signup?err=" + quote("Fill all fields. Password must be 6+ characters."))
             with LOCK:
                 d = load()
-                if find_user(d, uid):
+                if find_user(d, uid) or find_user_by_email(d, uid):
                     return self.redirect("/signup?err=" + quote("Account already exists. Please sign in."))
                 salt, h = hash_pw(pw)
                 bonus = welcome_bonus_paise(d)
@@ -1990,12 +2471,12 @@ backup will be removed.</p>
             pw = str(f.get("password", ""))[:200]
             with LOCK:
                 d = load()
-            me = find_user(d, uid)
+            me = find_user(d, uid) or find_user_by_email(d, uid)
             if (not me or not me.get("salt") or not me.get("hash")
                     or not hmac.compare_digest(hash_pw(pw, me["salt"])[1], me["hash"])):
                 return self.redirect("/login?err=" + quote("Wrong ID or password."))
             return self.redirect("/services",
-                                 self.user_session_cookie(uid, f.get("remember") == "1"))
+                                 self.user_session_cookie(me["id"], f.get("remember") == "1"))
         if path == "/wallet/topup":
             user = self.user()
             if not user:
@@ -2180,9 +2661,47 @@ backup will be removed.</p>
                            if all(google_creds(d)) else
                            "Google settings saved. Add both Client ID and "
                            "Client secret to turn Google login on.")
+                elif path == "/admin/email-settings":
+                    provider = str(f.get("email_provider", "")).strip().lower()
+                    sender = str(f.get("email_from", "")).strip().lower()[:120]
+                    if provider not in ("", "brevo", "resend", "sendgrid", "smtp"):
+                        msg = "Please select a valid email provider."
+                    elif sender and not normalize_email(sender):
+                        msg = "Please enter a correct sender email address."
+                    else:
+                        d["settings"]["email_provider"] = provider
+                        d["settings"]["email_from"] = sender
+                        d["settings"]["email_from_name"] = \
+                            str(f.get("email_from_name", "")).strip()[:60]
+                        new_key = str(f.get("email_api_key", "")).strip()
+                        if new_key:  # khali chhoda = purani key waisi hi rahe
+                            d["settings"]["email_api_key_enc"] = \
+                                encrypt_secret(new_key[:500])
+                        d["settings"]["smtp_host"] = \
+                            str(f.get("smtp_host", "")).strip()[:120]
+                        try:
+                            smtp_port = int(str(f.get("smtp_port", "")).strip())
+                        except ValueError:
+                            smtp_port = 587
+                        d["settings"]["smtp_port"] = \
+                            str(min(65535, max(1, smtp_port)))
+                        d["settings"]["smtp_user"] = \
+                            str(f.get("smtp_user", "")).strip()[:120]
+                        new_pass = str(f.get("smtp_pass", ""))
+                        if new_pass.strip():
+                            d["settings"]["smtp_pass_enc"] = \
+                                encrypt_secret(new_pass[:500])
+                        d["settings"]["smtp_secure"] = \
+                            "1" if f.get("smtp_secure") == "1" else ""
+                        msg = ("Email OTP is Ready. Users can now sign in "
+                               "with a Gmail OTP."
+                               if email_otp_ready(d) else
+                               "Email OTP settings saved. Status: Not set — "
+                               "add the provider, API key and sender email "
+                               "to turn Gmail OTP on.")
                 elif path == "/admin/settings":
                     for k in SEED["settings"]:
-                        if k.startswith("google_"):
+                        if k.startswith(("google_", "email_", "smtp_")):
                             continue
                         if k in f:
                             d["settings"][k] = str(f[k])[:200]
