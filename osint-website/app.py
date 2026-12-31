@@ -3,7 +3,7 @@
 Safe public tools only (DNS, WHOIS/RDAP, IP, SSL, IFSC, PIN, username).
 Admin can connect extra APIs later from the admin panel; API keys stay
 server-side and are never sent to the browser.
-Data lives in data.json (free hosting: may reset on redeploy/restart).
+Data lives in Postgres when DATABASE_URL is set (permanent), else data.json.
 """
 import hashlib, hmac, html, ipaddress, json, os, re, secrets, socket, ssl, threading, time
 import urllib.request, urllib.error
@@ -42,7 +42,29 @@ SEED = {
                  "pro_price": "₹199", "pro_period": "/ month", "support": "@rishudark"},
 }
 
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+def _db():
+    import psycopg2
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=8)
+    with conn.cursor() as cur:
+        cur.execute("CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB)")
+    conn.commit()
+    return conn
+
 def load():
+    if DATABASE_URL:
+        try:
+            conn = _db()
+            with conn.cursor() as cur:
+                cur.execute("SELECT data FROM app_state WHERE id=1")
+                row = cur.fetchone()
+            conn.close()
+            d = row[0] if row else json.loads(json.dumps(SEED))
+            for k, v in SEED.items(): d.setdefault(k, json.loads(json.dumps(v)))
+            return d
+        except Exception as e:
+            print("DB load failed, using seed:", e, flush=True)
+            return json.loads(json.dumps(SEED))
     try:
         with open(DATA_FILE) as f: d = json.load(f)
         for k, v in SEED.items(): d.setdefault(k, json.loads(json.dumps(v)))
@@ -51,6 +73,15 @@ def load():
         return json.loads(json.dumps(SEED))
 
 def save(d):
+    if DATABASE_URL:
+        try:
+            conn = _db()
+            with conn.cursor() as cur:
+                cur.execute("INSERT INTO app_state(id,data) VALUES(1,%s::jsonb) "
+                            "ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data", (json.dumps(d),))
+            conn.commit(); conn.close(); return
+        except Exception as e:
+            print("DB save failed:", e, flush=True)
     tmp = DATA_FILE + ".tmp"
     with open(tmp, "w") as f: json.dump(d, f)
     os.replace(tmp, DATA_FILE)
