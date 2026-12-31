@@ -222,9 +222,46 @@ async function main() {
   const adminVerify = await req('POST', '/api/admin/login/otp', {
     body: { challengeId: adminLogin.json.challengeId, otp: adminOtp }
   });
-  const adminCookie = cookieFrom(adminVerify.setCookie, 'admin_session');
-  const adminCsrf = adminVerify.json.csrfToken;
-  check('admin login ok', adminVerify.status === 200 && !!adminCookie);
+  // Sirf OTP se login nahi: Roy ka Telegram "Haan, main hu" bhi chahiye
+  check('admin OTP only waiting confirm', adminVerify.status === 200 &&
+    adminVerify.json.waitingConfirm === true &&
+    !cookieFrom(adminVerify.setCookie, 'admin_session'));
+  const statusBefore = await req('POST', '/api/admin/login/otp/status', {
+    body: { challengeId: adminLogin.json.challengeId }
+  });
+  check('status bina confirm waiting', statusBefore.json.waitingConfirm === true);
+  const confirmDecide = await req('POST', '/api/admin/otp/decide', {
+    headers: relayHeaders,
+    body: { challengeId: adminLogin.json.challengeId, decision: 'approved' }
+  });
+  check('confirm decide ok', confirmDecide.json.ok === true && confirmDecide.json.otpVerified === true);
+  const adminDone = await req('POST', '/api/admin/login/otp/status', {
+    body: { challengeId: adminLogin.json.challengeId }
+  });
+  const adminCookie = cookieFrom(adminDone.setCookie, 'admin_session');
+  const adminCsrf = adminDone.json.csrfToken;
+  check('admin login ok OTP+confirm', adminDone.status === 200 && !!adminCookie);
+  // Reject: "Main nahi hu" dabte hi OTP bekar, login band
+  const login2 = await req('POST', '/api/admin/login', {
+    body: { password: 'test-admin-password-123' }
+  });
+  const pending2 = await req('GET', '/api/admin/otp/pending', { headers: relayHeaders });
+  const otp2 = pending2.json.pending[0].otp;
+  const rejectLogin = await req('POST', '/api/admin/otp/decide', {
+    headers: relayHeaders,
+    body: { challengeId: login2.json.challengeId, decision: 'rejected' }
+  });
+  check('reject decide ok', rejectLogin.json.ok === true);
+  const verifyAfterReject = await req('POST', '/api/admin/login/otp', {
+    body: { challengeId: login2.json.challengeId, otp: otp2 }
+  });
+  check('reject ke baad sahi OTP bhi nahi chalta',
+    verifyAfterReject.status === 401 &&
+    !cookieFrom(verifyAfterReject.setCookie, 'admin_session'));
+  const decideNoSecret = await req('POST', '/api/admin/otp/decide', {
+    body: { challengeId: login2.json.challengeId, decision: 'approved' }
+  });
+  check('decide bina secret band', decideNoSecret.status === 401);
   const settings = await req('GET', '/api/admin/settings', { cookie: adminCookie });
   check('settings seed UPI', settings.json.settings.upiId === 'rishuboy@fam');
   const saveSettings = await req('POST', '/api/admin/settings', {

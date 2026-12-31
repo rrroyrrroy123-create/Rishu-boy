@@ -38,6 +38,9 @@ const OTP_DIRECT = !!(ADMIN_OTP_BOT_TOKEN && ADMIN_TELEGRAM_CHAT_ID);
 // Dono mode set hon to direct mode pehle chalega, relay queue khali rahegi
 const OTP_RELAY = !OTP_DIRECT && !!ADMIN_OTP_RELAY_SECRET;
 const OTP_REQUIRED = OTP_DIRECT || OTP_RELAY;
+// "Haan, main hu" button relay mode mein jata hai. Direct mode mein button
+// nahi ja sakta, isliye wahan login pura nahi hoga (fail-closed) —
+// relay mode (ADMIN_OTP_RELAY_SECRET) hi istemal karo.
 // SESSION_SECRET se backup/settings encryption key banti hai. Random fallback
 // NAHI hai: secret badla/gaya to purana encrypted data kabhi decrypt nahi hoga.
 // Production mein SESSION_SECRET na ho to server start hi nahi hoga.
@@ -1142,7 +1145,11 @@ function createOtpChallenge(ip) {
   otpChallenges.set(key, {
     otpHash: otpHash(challengeId, otp),
     expires,
-    attempts: 0
+    attempts: 0,
+    // Login tabhi pura hoga jab sahi OTP AUR Telegram par Roy ka
+    // "Haan, main hu" button dono ho jayein (order koi bhi ho)
+    approved: false,
+    otpVerified: false
   });
   if (OTP_RELAY) {
     capMap(pendingOtpRelays);
@@ -2374,6 +2381,40 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, { ok: true, acked });
     }
 
+    // Relay ke liye: Roy ne Telegram par "Haan, main hu" / "Main nahi hu"
+    // dabaya. Sirf sahi relay secret par chalta hai. Reject par challenge
+    // turant khatam (OTP bekar), approve par sirf nishan lagta hai —
+    // session tabhi banta hai jab sahi OTP bhi dala gaya ho.
+    if (p === '/api/admin/otp/decide' && req.method === 'POST') {
+      if (!rateLimit(`otp-relay:${ip}`, 60, 60 * 1000)) {
+        return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
+      }
+      if (!relaySecretOk(req)) {
+        audit('admin_otp_decide_rejected', { ip });
+        return sendJSON(res, 401, { error: 'Wrong relay secret.' });
+      }
+      const body = await readBody(req);
+      const challengeId = typeof body.challengeId === 'string' ? body.challengeId : '';
+      const decision = body.decision;
+      if (!/^[a-f0-9]{64}$/.test(challengeId) || !['approved', 'rejected'].includes(decision)) {
+        return sendJSON(res, 400, { error: 'Wrong data.' });
+      }
+      const key = sha256(challengeId).toString('hex');
+      const challenge = otpChallenges.get(key);
+      if (!challenge || challenge.expires < Date.now()) {
+        if (key) deleteOtpChallenge(key);
+        return sendJSON(res, 200, { ok: false, error: 'challenge expired' });
+      }
+      if (decision === 'rejected') {
+        deleteOtpChallenge(key);
+        audit('admin_login_blocked_by_roy', { ip });
+        return sendJSON(res, 200, { ok: true, status: 'rejected' });
+      }
+      challenge.approved = true;
+      audit('admin_login_confirmed_by_roy', { ip, otpVerified: !!challenge.otpVerified });
+      return sendJSON(res, 200, { ok: true, status: 'approved', otpVerified: !!challenge.otpVerified });
+    }
+
     // Relay poller ke liye: pending order notifications sirf sahi relay secret par.
     // Fetch par queue khali NAHI hoti — poller bill bhej kar ack kare tabhi entry
     // hatti hai, warna response tootne (IncompleteRead) par bill kho jata tha.
@@ -2728,9 +2769,44 @@ const server = http.createServer(async (req, res) => {
         }
         return sendJSON(res, 401, { error: `Wrong OTP. Tries left: ${OTP_MAX_ATTEMPTS - challenge.attempts}.` });
       }
+      challenge.otpVerified = true;
+      if (!challenge.approved) {
+        // OTP sahi hai lekin Roy ne Telegram par "Haan, main hu" nahi
+        // dabaya — session abhi nahi. Page status poll karega; button
+        // dabte hi login pura, "Main nahi hu" dabte hi challenge khatam.
+        audit('admin_otp_waiting_confirm', { ip });
+        return sendJSON(res, 200, { ok: true, waitingConfirm: true });
+      }
       deleteOtpChallenge(key); // OTP ek hi baar chalega
       const { token, csrf } = createSession();
-      audit('admin_login_ok', { ip, via: 'otp' });
+      audit('admin_login_ok', { ip, via: 'otp+confirm' });
+      return sendJSON(res, 200, { ok: true, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
+    }
+
+    // OTP sahi dalne ke baad page yahan poll karta hai: Roy ka "Haan, main
+    // hu" aate hi session banta hai. Challenge gayab (reject/expire) ho
+    // to login band. Bina sahi OTP ke yahan se session kabhi nahi banta.
+    if (p === '/api/admin/login/otp/status' && req.method === 'POST') {
+      if (!rateLimit(`otp-status:${ip}`, 120, 5 * 60 * 1000)) {
+        return sendJSON(res, 429, { error: 'Too many tries. Please log in again.' });
+      }
+      const body = await readBody(req);
+      const challengeId = typeof body.challengeId === 'string' ? body.challengeId : '';
+      const key = /^[a-f0-9]{64}$/.test(challengeId) ? sha256(challengeId).toString('hex') : '';
+      const challenge = key ? otpChallenges.get(key) : null;
+      if (!challenge || challenge.expires < Date.now()) {
+        if (key) deleteOtpChallenge(key);
+        return sendJSON(res, 401, { error: 'This login was stopped or has expired. Please enter your password and log in again.', challengeExpired: true });
+      }
+      if (!challenge.otpVerified) {
+        return sendJSON(res, 401, { error: 'Please enter the OTP first.' });
+      }
+      if (!challenge.approved) {
+        return sendJSON(res, 200, { ok: true, waitingConfirm: true });
+      }
+      deleteOtpChallenge(key);
+      const { token, csrf } = createSession();
+      audit('admin_login_ok', { ip, via: 'otp+confirm' });
       return sendJSON(res, 200, { ok: true, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
     }
 

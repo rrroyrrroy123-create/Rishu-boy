@@ -41,7 +41,7 @@ function showOtpForm(challengeId) {
   document.getElementById('loginForm').classList.add('hidden');
   document.getElementById('otpForm').classList.remove('hidden');
   const msg = document.getElementById('otpMsg');
-  msg.textContent = '📲 Password is correct. A 6-digit OTP has been sent on Telegram — enter it here within 5 minutes. If you do not get the OTP, tap "Enter Password Again" to get a new OTP.';
+  msg.textContent = '📲 Password is correct. A 6-digit OTP has been sent on Telegram — enter it here within 5 minutes, and also tap "✅ Haan, main hu" on Telegram. Login needs both. If you do not get the OTP, tap "Enter Password Again" to get a new OTP.';
   msg.classList.remove('hidden');
   document.getElementById('otp').value = '';
   document.getElementById('otp').focus();
@@ -102,6 +102,14 @@ document.getElementById('otpForm').addEventListener('submit', async (e) => {
       if (data.challengeExpired) showPasswordForm();
       throw new Error(data.error || 'Could not verify the OTP. Please try again.');
     }
+    if (data.waitingConfirm) {
+      // OTP sahi hai, ab Telegram par "Haan, main hu" ka intezaar karo
+      const msg = document.getElementById('otpMsg');
+      msg.textContent = '✅ OTP is correct. Now tap "✅ Haan, main hu" on Telegram to finish login. Waiting…';
+      msg.classList.remove('hidden');
+      await waitForConfirm();
+      return;
+    }
     csrfToken = data.csrfToken;
     otpChallengeId = '';
     document.getElementById('otp').value = '';
@@ -112,6 +120,38 @@ document.getElementById('otpForm').addEventListener('submit', async (e) => {
     btn.disabled = false;
   }
 });
+
+// OTP ke baad Roy ke Telegram button ka intezaar: har 2 second mein
+// status check. "Main nahi hu" / expire par wapas password form.
+async function waitForConfirm() {
+  const errorEl = document.getElementById('loginError');
+  for (let i = 0; i < 150; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    if (!otpChallengeId) return;
+    try {
+      const res = await fetch('/api/admin/login/otp/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: otpChallengeId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.csrfToken) {
+        csrfToken = data.csrfToken;
+        otpChallengeId = '';
+        document.getElementById('otp').value = '';
+        showPanel();
+        return;
+      }
+      if (!res.ok) {
+        if (data.challengeExpired) showPasswordForm();
+        errorEl.textContent = data.error || 'Login was stopped. Please log in again.';
+        return;
+      }
+    } catch { /* network hila hoga, dobara try */ }
+  }
+  showPasswordForm();
+  errorEl.textContent = 'Login time is over. Please enter your password and log in again.';
+}
 
 document.getElementById('otpBackBtn').addEventListener('click', () => {
   document.getElementById('loginError').textContent = '';
