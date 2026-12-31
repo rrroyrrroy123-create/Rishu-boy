@@ -33,6 +33,17 @@
   <div id="panel" class="hidden">
     <div class="box">
       <div class="box-head">
+        <h2>📱 Logged in devices</h2>
+        <button class="small-btn" id="logoutAllBtn" type="button">Logout all devices</button>
+      </div>
+      <p class="page-sub">These devices are logged in to the admin panel right now. Tap Logout next to any device to close its admin panel at once. "Logout all devices" also logs out this device — you will have to log in again.</p>
+      <button class="small-btn refresh" id="refreshDevices" type="button">🔄 Refresh</button>
+      <div id="deviceList"></div>
+      <p id="deviceMsg" class="msg"></p>
+    </div>
+
+    <div class="box">
+      <div class="box-head">
         <h2>📦 Add / Edit Product</h2>
         <button class="small-btn" id="logoutBtn" type="button">Logout</button>
       </div>
@@ -150,6 +161,6 @@
     </div>
   </div>
 </div>
-<script src="admin.js?v=5"></script>
+<script src="admin.js?v=6"></script>
 </body>
 </html>

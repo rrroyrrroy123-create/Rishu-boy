@@ -1086,10 +1086,29 @@ function clientIP(req) {
   return req.socket.remoteAddress || 'unknown';
 }
 
-// Admin sessions: cookie mein random token, server par sirf uska hash
-const sessions = new Map(); // tokenHash -> { csrf, expires }
+// Admin sessions: cookie mein random token, server par sirf uska hash.
+// Har login ka device record bhi yahin rehta hai (id, time IST, IP,
+// device/browser naam) taaki admin panel se kisi bhi device ko logout
+// kiya ja sake. Session delete = us device ka panel turant band.
+const sessions = new Map(); // tokenHash -> { id, csrf, expires, createdAt, ip, device }
 const SESSION_MS = 8 * 60 * 60 * 1000;
-function createSession() {
+function deviceName(ua) {
+  const s = String(ua || '');
+  const browser = /Edg\//.test(s) ? 'Edge' : /OPR\/|Opera/.test(s) ? 'Opera'
+    : /Brave/.test(s) ? 'Brave' : /Firefox\//.test(s) ? 'Firefox'
+    : /Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : 'Browser';
+  const os = /Android/.test(s) ? 'Android phone' : /iPhone/.test(s) ? 'iPhone'
+    : /iPad/.test(s) ? 'iPad' : /Windows/.test(s) ? 'Windows PC'
+    : /Macintosh|Mac OS/.test(s) ? 'Mac' : /Linux/.test(s) ? 'Linux' : 'Device';
+  return `${os} · ${browser}`;
+}
+function istTime(ts) {
+  return new Date(ts).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  }) + ' IST';
+}
+function createSession(req, ip) {
   const now = Date.now();
   for (const [key, session] of sessions) {
     if (session.expires < now) sessions.delete(key);
@@ -1097,7 +1116,12 @@ function createSession() {
   capMap(sessions);
   const token = crypto.randomBytes(32).toString('hex');
   const csrf = crypto.randomBytes(32).toString('hex');
-  sessions.set(sha256(token).toString('hex'), { csrf, expires: Date.now() + SESSION_MS });
+  sessions.set(sha256(token).toString('hex'), {
+    id: crypto.randomBytes(8).toString('hex'), csrf,
+    expires: now + SESSION_MS, createdAt: now,
+    ip: String(ip || 'unknown').slice(0, 64),
+    device: deviceName(req && req.headers['user-agent'])
+  });
   return { token, csrf };
 }
 function getSession(req) {
@@ -2736,7 +2760,7 @@ const server = http.createServer(async (req, res) => {
         }
         return sendJSON(res, 200, { ok: true, otpRequired: true, challengeId, expiresInSeconds: OTP_TTL_MS / 1000 });
       }
-      const { token, csrf } = createSession();
+      const { token, csrf } = createSession(req, ip);
       audit('admin_login_ok', { ip });
       return sendJSON(res, 200, { ok: true, otpRequired: false, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
     }
@@ -2778,7 +2802,7 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 200, { ok: true, waitingConfirm: true });
       }
       deleteOtpChallenge(key); // OTP ek hi baar chalega
-      const { token, csrf } = createSession();
+      const { token, csrf } = createSession(req, ip);
       audit('admin_login_ok', { ip, via: 'otp+confirm' });
       return sendJSON(res, 200, { ok: true, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
     }
@@ -2805,7 +2829,7 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 200, { ok: true, waitingConfirm: true });
       }
       deleteOtpChallenge(key);
-      const { token, csrf } = createSession();
+      const { token, csrf } = createSession(req, ip);
       audit('admin_login_ok', { ip, via: 'otp+confirm' });
       return sendJSON(res, 200, { ok: true, csrfToken: csrf }, { 'Set-Cookie': sessionCookie(req, token, SESSION_MS / 1000) });
     }
@@ -2828,6 +2852,35 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/admin/logout' && req.method === 'POST') {
         sessions.delete(session.key);
         return sendJSON(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, '', 0) });
+      }
+      // Logged in devices: list + ek device logout + sab devices logout
+      if (p === '/api/admin/devices' && req.method === 'GET') {
+        const now = Date.now();
+        for (const [key, s] of sessions) if (s.expires < now) sessions.delete(key);
+        const devices = [...sessions.entries()].map(([key, s]) => ({
+          id: s.id, device: s.device || 'Device', ip: s.ip || 'unknown',
+          loginTimeIst: istTime(s.createdAt || now), current: key === session.key
+        })).sort((a, b) => (b.current - a.current));
+        return sendJSON(res, 200, { ok: true, devices });
+      }
+      if (p === '/api/admin/devices/logout' && req.method === 'POST') {
+        const body = await readBody(req);
+        const id = typeof body.id === 'string' ? body.id : '';
+        let self = false, found = false;
+        for (const [key, s] of sessions) {
+          if (s.id === id) { found = true; self = key === session.key; sessions.delete(key); }
+        }
+        if (!found) return sendJSON(res, 404, { error: 'This device is already logged out. Please refresh the list.' });
+        audit('admin_device_logout', { ip, self });
+        return sendJSON(res, 200, { ok: true, loggedOutSelf: self },
+          self ? { 'Set-Cookie': sessionCookie(req, '', 0) } : {});
+      }
+      if (p === '/api/admin/devices/logout-all' && req.method === 'POST') {
+        const count = sessions.size;
+        sessions.clear();
+        audit('admin_devices_logout_all', { ip, count });
+        return sendJSON(res, 200, { ok: true, loggedOutSelf: true, count },
+          { 'Set-Cookie': sessionCookie(req, '', 0) });
       }
       if (p === '/api/admin/orders' && req.method === 'GET') {
         return sendJSON(res, 200, { orders: db.orders });

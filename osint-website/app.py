@@ -129,7 +129,7 @@ BUILTIN_TOOLS = [
 SEED = {
     "users": [], "apis": [], "tool_off": [], "lookups": 0, "backup_meta": {},
     "tool_prices": {}, "transactions": [], "history": [], "topup_requests": [],
-    "admin_logins": [],
+    "admin_logins": [], "admin_sessions": [],
     "settings": {"site_name": "Rishu OSINT",
                  "tagline": "Public information lookups, one simple wallet.",
                  "support": "@rishudark", "telegram": "https://t.me/rishudark",
@@ -234,17 +234,9 @@ def hash_pw(pw, salt=None):
 def sign(val):
     return hmac.new(SECRET.encode(), val.encode(), hashlib.sha256).hexdigest()[:32]
 
-def _admin_fp():
-    # Admin session password se bandha hai: ADMIN_PASSWORD badalte hi
-    # purane saare admin session cookie bekaar ho jate hain (SECRET_KEY
-    # badalne ki zaroorat nahi, isliye panel ki encrypted keys safe rehti hain)
-    return hashlib.sha256(("admin-pw:" + ADMIN_PASSWORD).encode()).hexdigest()[:16]
-
 def make_cookie(user, role, days=7):
     exp = str(int(time.time()) + days * 86400)
     base = f"{role}:{quote(user)}:{exp}"
-    if role == "admin":
-        base += ":" + _admin_fp()
     return base + ":" + sign(base)
 
 def parse_cookie(raw, role):
@@ -256,10 +248,8 @@ def parse_cookie(raw, role):
             val = part.split("=", 1)[1]
             bits = val.rsplit(":", 1)
             if len(bits) == 2 and hmac.compare_digest(bits[1], sign(bits[0])):
-                parts = bits[0].split(":")
-                if parts[0] == role and len(parts) == (4 if role == "admin" else 3):
-                    if role == "admin" and not hmac.compare_digest(parts[3], _admin_fp()):
-                        return None
+                parts = bits[0].split(":", 2)
+                if len(parts) == 3 and parts[0] == role:
                     try:
                         if int(parts[2]) > time.time():
                             return unquote(parts[1])
@@ -352,6 +342,110 @@ def record_admin_login(method, ip):
               % (method, entry["time_ist"]), flush=True)
     except Exception as e:
         print("admin login record failed:", type(e).__name__, flush=True)
+
+# ---------------- admin device sessions ----------------
+# Har admin login ka server-side session record: id, token ka hash,
+# login time IST, IP, device/browser naam. Cookie mein sirf
+# "<id>.<token>" jata hai; record delete = us device ka panel turant
+# band. Purana stateless cookie (bina record wala) ab nahi chalega —
+# ajnabi purana session zinda nahi rahega, dobara login karna hoga.
+# Record DB mein save hota hai taaki restart/redeploy par bhi list aur
+# logout kaam karein. Token khud kabhi save/log nahi hota, sirf hash.
+ADMIN_SESSION_DAYS = 7
+_admin_sessions = None  # id -> {hash, exp, created_ist, created, ip, device}
+
+def device_name(ua):
+    s = str(ua or "")
+    browser = ("Edge" if "Edg/" in s else "Opera" if "OPR/" in s or "Opera" in s
+               else "Brave" if "Brave" in s else "Firefox" if "Firefox/" in s
+               else "Chrome" if "Chrome/" in s else "Safari" if "Safari/" in s
+               else "Browser")
+    os_name = ("Android phone" if "Android" in s else "iPhone" if "iPhone" in s
+               else "iPad" if "iPad" in s else "Windows PC" if "Windows" in s
+               else "Mac" if "Macintosh" in s or "Mac OS" in s
+               else "Linux" if "Linux" in s else "Device")
+    return f"{os_name} · {browser}"
+
+def _sessions():
+    """Registry load karo (pehli baar DB se), expired saaf karo."""
+    global _admin_sessions
+    if _admin_sessions is None:
+        _admin_sessions = {}
+        try:
+            for s in (load().get("admin_sessions") or []):
+                if isinstance(s, dict) and s.get("id") and s.get("hash"):
+                    _admin_sessions[str(s["id"])] = {
+                        "hash": str(s["hash"]), "exp": float(s.get("exp") or 0),
+                        "created": float(s.get("created") or 0),
+                        "created_ist": str(s.get("created_ist") or ""),
+                        "ip": str(s.get("ip") or "")[:64],
+                        "device": str(s.get("device") or "Device")[:60]}
+        except Exception as e:
+            print("admin sessions load failed:", type(e).__name__, flush=True)
+    now = time.time()
+    for sid in [k for k, v in _admin_sessions.items() if v["exp"] < now]:
+        _admin_sessions.pop(sid, None)
+    return _admin_sessions
+
+def _persist_sessions(d=None):
+    """Registry DB mein save karo. d diya ho to usi mein likho (caller
+    LOCK ke andar hai aur save karega), warna khud load/save karo."""
+    rows = [{"id": sid, **v} for sid, v in _sessions().items()]
+    if d is not None:
+        d["admin_sessions"] = rows
+        return
+    try:
+        with LOCK:
+            dd = load()
+            dd["admin_sessions"] = rows
+            save(dd)
+    except Exception as e:
+        print("admin sessions save failed:", type(e).__name__, flush=True)
+
+def create_admin_session(ip, ua):
+    sid = secrets.token_hex(8)
+    token = secrets.token_hex(32)
+    now = time.time()
+    _sessions()[sid] = {
+        "hash": hashlib.sha256(token.encode()).hexdigest(),
+        "exp": now + ADMIN_SESSION_DAYS * 86400, "created": now,
+        "created_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+        "ip": str(ip or "")[:64], "device": device_name(ua)}
+    _persist_sessions()
+    return f"{sid}.{token}"
+
+def admin_session_id(raw_cookie):
+    """Cookie sahi + record zinda ho to session id, warna None."""
+    for part in str(raw_cookie or "").split(";"):
+        part = part.strip()
+        if part.startswith("admin_session="):
+            val = part.split("=", 1)[1].strip()
+            sid, dot, token = val.partition(".")
+            rec = _sessions().get(sid) if dot else None
+            if rec and hmac.compare_digest(
+                    hashlib.sha256(token.encode()).hexdigest(), rec["hash"]):
+                return sid
+            return None
+    return None
+
+def list_admin_sessions(current_sid):
+    rows = [{"id": sid, "device": v["device"], "ip": v["ip"],
+             "created_ist": v["created_ist"], "created": v["created"],
+             "current": sid == current_sid}
+            for sid, v in _sessions().items()]
+    return sorted(rows, key=lambda r: (not r["current"], -r["created"]))
+
+def revoke_admin_session(sid):
+    gone = _sessions().pop(str(sid or ""), None) is not None
+    if gone:
+        _persist_sessions()
+    return gone
+
+def revoke_all_admin_sessions():
+    n = len(_sessions())
+    _sessions().clear()
+    _persist_sessions()
+    return n
 
 # ---------------- wallet top-up bill (order bot) + decision ----------------
 # User top-up submit kare to OTT MARKET jaisa bill ott-relay ke through
@@ -529,6 +623,7 @@ def send_backup(reason):
     ist_now = datetime.now(IST)
     with LOCK:
         d = json.loads(json.dumps(load()))
+    d["admin_sessions"] = []  # session record backup mein kabhi nahi
     payload = {"app": "Rishu OSINT", "website": SITE_URL,
                "created_ist": ist_now.strftime("%Y-%m-%d %H:%M IST"),
                "reason": reason,
@@ -616,6 +711,7 @@ def auto_restore_if_empty():
         if not _is_empty_db(load()):  # beech mein data aa gaya ho to chhodo
             return True
         normalize(new_data)
+        new_data["admin_sessions"] = []  # purana session restore se na jage
         new_data["backup_meta"] = {
             "last_backup_ist": payload.get("created_ist", ""),
             "auto_restored_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
@@ -1723,7 +1819,10 @@ class H(BaseHTTPRequestHandler):
             "X-Forwarded-Proto", "").split(",")[0].strip() == "https" else ""
 
     def admin_session_cookie(self):
-        return (f"admin_session={make_cookie(ADMIN_USER, 'admin')}; Path=/; "
+        # Naya device session record banta hai (time IST, IP, device naam)
+        val = create_admin_session(self.client_ip(),
+                                   self.headers.get("User-Agent", ""))
+        return (f"admin_session={val}; Path=/; "
                 f"HttpOnly; SameSite=Lax; Max-Age=604800{self._secure_attr()}")
 
     def user_session_cookie(self, uid, remember):
@@ -1737,8 +1836,13 @@ class H(BaseHTTPRequestHandler):
     def user(self):
         return parse_cookie(self.headers.get("Cookie", ""), "user")
 
+    def admin_sid(self):
+        return admin_session_id(self.headers.get("Cookie", ""))
+
     def admin(self):
-        return parse_cookie(self.headers.get("Cookie", ""), "admin")
+        # Sirf wahi cookie chalega jiska server-side record zinda hai;
+        # purana bina-record wala cookie ab login nahi dega.
+        return ADMIN_USER if self.admin_sid() else None
 
     def client_ip(self):
         # Railway proxy ke peeche asal IP X-Forwarded-For mein aata hai
@@ -2046,16 +2150,6 @@ document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter
 <button class="btn" style="width:100%">Login</button></form></div>"""
                 return self.send_html(page("Admin", body, d, None))
             return self.send_html(page("Admin panel", self.admin_body(d, q), d, None))
-        if path == "/admin/wallet-history":
-            if not self.admin():
-                return self.send_json({"ok": False, "error": "admin login required"}, 401)
-            uid = q.get("user", "")
-            target = find_user(d, uid) if uid else None
-            return self.send_json({"ok": True,
-                "user": ({"name": target.get("name"), "id": target.get("id"),
-                          "wallet_paise": target.get("wallet_paise")} if target else None),
-                "transactions": [t for t in d["transactions"] if t.get("user") == (target["id"] if target else uid)],
-                "topup_requests": [r for r in d["topup_requests"] if r.get("user") == (target["id"] if target else uid)]})
         if path == "/admin/otp":
             cid = q.get("cid", "")
             ch = _admin_challenges.get(cid)
@@ -2123,7 +2217,10 @@ setTimeout(poll, 1500);
             return self.send_json({"ok": True, "done": True},
                                   cookie=self.admin_session_cookie())
         if path == "/admin/logout":
-            return self.redirect("/admin", "admin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            revoke_admin_session(self.admin_sid())
+            return self.redirect("/admin?err=" + quote(
+                "You are logged out. Please log in again to open the admin panel."),
+                "admin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
         return self.send_html(page("Not found", "<h1>Page not found</h1><p><a href='/'>Go home</a></p>", d, user), 404)
 
     def admin_body(self, d, q):
@@ -2172,6 +2269,16 @@ setTimeout(poll, 1500);
             f"<td>{esc(x.get('method',''))}</td><td>{esc(x.get('ip',''))}</td></tr>"
             for x in reversed((d.get("admin_logins") or [])[-20:])) or \
             '<tr><td colspan="3">No admin login has been recorded yet.</td></tr>'
+        device_rows = "".join(
+            f"<tr><td><b>{esc(x['device'])}</b>"
+            f"{' · <b>This device</b>' if x['current'] else ''}</td>"
+            f"<td>{esc(x['created_ist'])}</td><td>{esc(x['ip'])}</td>"
+            f'<td><form method="post" action="/admin/device-logout" '
+            f'style="display:inline"><input type="hidden" name="id" '
+            f'value="{esc(x["id"])}"><button class="btn btn2">Logout</button>'
+            f"</form></td></tr>"
+            for x in list_admin_sessions(self.admin_sid())) or \
+            '<tr><td colspan="4">No device is logged in.</td></tr>'
         es = email_settings(d)
         email_ready = email_otp_ready(d)
         provider_options = "".join(
@@ -2185,6 +2292,11 @@ setTimeout(poll, 1500);
 {len(pending)} pending top-ups · {d['lookups']} successful lookups ·
 {len(d['apis'])} connected APIs · <a href="/admin/logout">Logout</a></p>
 {f'<p class="ok">{esc(q["msg"])}</p>' if q.get("msg") else ''}
+<h2>📱 Logged in devices</h2>
+<p class="small">These devices are logged in to the admin panel right now. Tap Logout next to any device to close its admin panel at once.</p>
+<form method="post" action="/admin/devices-logout-all" onsubmit="return confirm('Log out ALL devices, including this one? Every device will have to log in again.')">
+<button class="btn btn2">Logout all devices</button></form>
+<table><tr><th>Device</th><th>Logged in (IST)</th><th>IP</th><th></th></tr>{device_rows}</table>
 <h2>💰 Pending UPI top-up requests</h2>
 <p class="small">Check the UTR in your UPI app/bank first, then approve to credit the user's wallet.</p>
 <table><tr><th>Time</th><th>User</th><th>Amount</th><th>UTR / note</th><th>Decision</th></tr>{topups}</table>
@@ -2336,6 +2448,11 @@ backup will be removed.</p>
             new_data["backup_meta"] = {
                 "last_restore_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
                 "restored_from": payload.get("created_ist", "")}
+            # Backup ke purane session record wapas nahi aayenge; sirf
+            # abhi zinda devices hi rahenge, taaki restore ke baad bhi
+            # ye device logged in rahe aur koi purana session na jage.
+            new_data["admin_sessions"] = [
+                {"id": sid, **v} for sid, v in _sessions().items()]
             save(new_data)
         note = "" if ok else " (Note: the pre-restore backup could not be sent.)"
         return self.redirect("/admin?msg=" + quote(
@@ -2703,6 +2820,25 @@ backup will be removed.</p>
                     "Wrong OTP 3 times. Please log in again to get a new OTP."))
             return self.redirect("/admin/otp?cid=" + quote(cid) + "&err=" +
                                  quote("Wrong OTP. Please try again."))
+        if path in ("/admin/device-logout", "/admin/devices-logout-all"):
+            sid = self.admin_sid()
+            if not sid:
+                return self.redirect("/admin")
+            clear = "admin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+            if path == "/admin/devices-logout-all":
+                revoke_all_admin_sessions()
+                return self.redirect("/admin?err=" + quote(
+                    "All devices are logged out, including this one. "
+                    "Please log in again."), clear)
+            target = str(f.get("id", ""))
+            if not revoke_admin_session(target):
+                return self.redirect("/admin?msg=" + quote(
+                    "That device is already logged out."))
+            if target == sid:
+                return self.redirect("/admin?err=" + quote(
+                    "This device is logged out. Please log in again."), clear)
+            return self.redirect("/admin?msg=" + quote(
+                "That device is logged out. Its admin panel is closed."))
         if path.startswith("/admin/"):
             if not self.admin():
                 return self.redirect("/admin")

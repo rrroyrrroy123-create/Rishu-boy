@@ -19,6 +19,7 @@ function showPanel() {
   loadCustomers();
   loadSecurityLog();
   loadOrders();
+  loadDevices();
 }
 // Session khatm ho gaya ho to chup-chaap fail hone ki jagah login par wapas bhejo
 function sessionExpired() {
@@ -582,6 +583,68 @@ document.getElementById('orderList').addEventListener('click', async (e) => {
   }
   loadOrders();
   loadCustomers();
+});
+
+// ---------- Logged in devices ----------
+async function loadDevices() {
+  const listEl = document.getElementById('deviceList');
+  try {
+    const res = await fetch('/api/admin/devices', { headers: adminHeaders() });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    if (!res.ok) throw new Error('load fail');
+    const data = await res.json();
+    listEl.innerHTML = (data.devices || []).map((d) => `
+      <div class="row">
+        <span><b>${esc(d.device)}</b>${d.current ? ' · <b>This device</b>' : ''}<br>
+        <small>Logged in: ${esc(d.loginTimeIst)} · IP: ${esc(d.ip)}</small></span>
+        <button class="small-btn" type="button" data-device-logout="${esc(d.id)}" data-current="${d.current ? '1' : ''}">Logout</button>
+      </div>`).join('') || '<p>No device is logged in.</p>';
+  } catch {
+    listEl.innerHTML = '<p class="danger">Could not load devices. Please tap Refresh.</p>';
+  }
+}
+document.getElementById('refreshDevices').addEventListener('click', loadDevices);
+document.getElementById('deviceList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-device-logout]');
+  if (!btn) return;
+  const self = btn.dataset.current === '1';
+  if (!confirm(self
+    ? 'Log out this device? You will go back to the login page.'
+    : 'Log out that device? Its admin panel will close at once.')) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/admin/devices/logout', {
+      method: 'POST', headers: adminHeaders(),
+      body: JSON.stringify({ id: btn.dataset.deviceLogout })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not log out that device.');
+    if (data.loggedOutSelf) {
+      alert('This device is logged out. Please log in again.');
+      csrfToken = '';
+      location.reload();
+      return;
+    }
+    document.getElementById('deviceMsg').textContent = '✅ That device is logged out.';
+    loadDevices();
+  } catch (err) {
+    document.getElementById('deviceMsg').textContent = '❌ ' + err.message;
+    btn.disabled = false;
+  }
+});
+document.getElementById('logoutAllBtn').addEventListener('click', async () => {
+  if (!confirm('Log out ALL devices, including this one? Every device will have to log in again.')) return;
+  try {
+    const res = await fetch('/api/admin/devices/logout-all', {
+      method: 'POST', headers: adminHeaders(), body: '{}'
+    });
+    if (!res.ok) throw new Error('fail');
+    alert('All devices are logged out, including this one. Please log in again.');
+    csrfToken = '';
+    location.reload();
+  } catch {
+    document.getElementById('deviceMsg').textContent = '❌ Could not log out all devices. Please try again.';
+  }
 });
 
 checkSession();
