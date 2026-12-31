@@ -70,7 +70,7 @@ const seed = {
     { id: 'youtube', logo: 'logos/youtube.png', stock: 10, name: 'YouTube Premium', plan: '1 Month', price: 99, mrp: 149, category: 'Music', badge: '', color: '#ff0033', letter: 'Y', desc: 'Videos with no ads, background play and YouTube Music.' },
     { id: 'canva', logo: 'logos/canva.png', stock: 15, name: 'Canva Pro', plan: '1 Year', price: 199, mrp: 3999, category: 'Software', badge: 'BEST', color: '#7d2ae8', letter: 'C', desc: 'Premium templates, background remover and brand kit.' },
     { id: 'chatgpt', logo: 'logos/chatgpt.png', stock: 4, name: 'ChatGPT Plus', plan: '1 Month', price: 499, mrp: 1950, category: 'Software', badge: '', color: '#10a37f', letter: 'AI', desc: 'Latest AI model, fast replies and image generation.' },
-    { id: 'office', logo: 'logos/office.png', stock: 6, name: 'Office 365', plan: '1 Year', price: 1299, mrp: 4899, category: 'Software', badge: '', color: '#d83b01', letter: 'O', desc: 'Word, Excel, PowerPoint and 1TB OneDrive storage.' },
+    { id: 'office', logo: 'logos/office.png', stock: 0, name: 'Office 365', plan: '1 Year', price: 1299, mrp: 4899, category: 'Software', badge: '', color: '#d83b01', letter: 'O', desc: 'Word, Excel, PowerPoint and 1TB OneDrive storage.' },
     { id: 'photoshop', logo: 'logos/photoshop.png', stock: 0, name: 'Photoshop 2024', plan: 'Lifetime', price: 299, mrp: 1675, category: 'Software', badge: '', color: '#31a8ff', letter: 'Ps', desc: 'Full version for photo editing, with a setup guide.' }
   ],
   orders: [],
