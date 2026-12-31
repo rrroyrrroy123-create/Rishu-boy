@@ -22,3 +22,5 @@ textarea{grid-column:1/-1}
 .contact-link{color:#ffd166;font-weight:700}
 button:disabled{opacity:.6;cursor:not-allowed}
 @media(max-width:640px){.row select{width:100%}.box{padding:18px}}
+.pending-pay{color:#ffd166;font-weight:800}
+.box h3{margin:20px 0 8px}

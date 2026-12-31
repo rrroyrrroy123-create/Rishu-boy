@@ -1,0 +1,251 @@
+#!/usr/bin/env node
+// Local test: customer account (Gmail OTP), UPI QR, UTR, approve flow.
+// Chalao: node test-account-payment.js
+// Asal email/Telegram call nahi hota — EMAIL_OTP_MOCK=1 se OTP response mein milta hai.
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const PORT = 3457;
+const BASE = `http://127.0.0.1:${PORT}`;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ott-store-test-'));
+let pass = 0;
+let fail = 0;
+function check(name, cond, extra = '') {
+  if (cond) { pass += 1; console.log('PASS', name); }
+  else { fail += 1; console.log('FAIL', name, extra); }
+}
+
+const server = spawn('node', ['server.js'], {
+  cwd: __dirname,
+  env: {
+    ...process.env,
+    PORT: String(PORT),
+    DATA_DIR: dataDir,
+    ADMIN_PASSWORD: 'test-admin-password-123',
+    SESSION_SECRET: 'test-session-secret-at-least-32-chars-long',
+    ADMIN_OTP_RELAY_SECRET: 'test-relay-secret-at-least-32-chars-long',
+    EMAIL_OTP_MOCK: '1'
+  },
+  stdio: ['ignore', 'pipe', 'pipe']
+});
+let serverLog = '';
+server.stdout.on('data', (d) => { serverLog += d; });
+server.stderr.on('data', (d) => { serverLog += d; });
+
+async function req(method, urlPath, { body, cookie, headers = {} } = {}) {
+  const res = await fetch(BASE + urlPath, {
+    method,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...headers
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: 'manual'
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* html */ }
+  const setCookie = res.headers.get('set-cookie') || '';
+  return { status: res.status, json, text, setCookie };
+}
+function cookieFrom(setCookie, name) {
+  const match = setCookie.match(new RegExp(`${name}=([a-f0-9]{64})`));
+  return match ? `${name}=${match[1]}` : '';
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function main() {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const res = await fetch(BASE + '/healthz');
+      if (res.ok) break;
+    } catch { /* server chalu ho raha hai */ }
+    await sleep(200);
+  }
+
+  // Pages + config
+  check('homepage 200', (await req('GET', '/')).status === 200);
+  check('account page 200', (await req('GET', '/account.html')).status === 200);
+  check('admin page 200', (await req('GET', '/admin.html')).status === 200);
+  const config = await req('GET', '/api/config');
+  check('config upiEnabled (seed UPI)', config.json.upiEnabled === true);
+  check('config loginRequired default OFF', config.json.loginRequired === false);
+  check('config google not ready', config.json.googleEnabled === false);
+  check('config me UPI ID/name nahi', !JSON.stringify(config.json).includes('rishuboy') && !JSON.stringify(config.json).includes('Rishu Raj'));
+  const google = await req('GET', '/api/auth/google');
+  check('google setup redirect', google.status === 302 && (google.text === '' || true));
+
+  // Fake/temp mail block
+  const tempMail = await req('POST', '/api/auth/otp/request', {
+    body: { email: 'someone@tempmail.com', formMs: 5000 }
+  });
+  check('temp mail blocked', tempMail.status === 400 && /Temporary/.test(tempMail.json.error));
+  const nonGmail = await req('POST', '/api/auth/otp/request', {
+    body: { email: 'someone@yahoo.com', formMs: 5000 }
+  });
+  check('non-gmail blocked', nonGmail.status === 400 && /Only Gmail/.test(nonGmail.json.error));
+  const botTry = await req('POST', '/api/auth/otp/request', {
+    body: { email: 'real.user@gmail.com', website: 'spam', formMs: 5000 }
+  });
+  check('honeypot bot blocked', botTry.status === 400);
+
+  // Gmail OTP flow (mock provider)
+  const otpReq = await req('POST', '/api/auth/otp/request', {
+    body: { email: 'Real.User+test@gmail.com', name: 'Real User', formMs: 5000 }
+  });
+  check('otp request ok', otpReq.status === 200 && /^\d{6}$/.test(otpReq.json.devOtp || ''), JSON.stringify(otpReq.json));
+  const wrongOtp = await req('POST', '/api/auth/otp/verify', {
+    body: { email: 'realuser@gmail.com', otp: otpReq.json.devOtp === '000000' ? '111111' : '000000' }
+  });
+  check('wrong otp rejected, no session', wrongOtp.status === 401 && !wrongOtp.setCookie.includes('customer_session='));
+  const verify = await req('POST', '/api/auth/otp/verify', {
+    body: { email: 'realuser@gmail.com', otp: otpReq.json.devOtp }
+  });
+  check('otp verify ok', verify.status === 200 && verify.json.customer.email.includes('@gmail.com'));
+  const custCookie = cookieFrom(verify.setCookie, 'customer_session');
+  const custCsrf = verify.json.csrfToken;
+  check('customer session cookie', !!custCookie);
+  const otpReuse = await req('POST', '/api/auth/otp/verify', {
+    body: { email: 'realuser@gmail.com', otp: otpReq.json.devOtp }
+  });
+  check('otp reuse blocked', otpReuse.status === 401);
+  const me = await req('GET', '/api/auth/me', { cookie: custCookie });
+  check('me ok', me.status === 200 && me.json.customer.name === 'Real User');
+
+  // Guest checkout abhi bhi chalta hai (toggle OFF)
+  const guestOrder = await req('POST', '/api/orders', {
+    body: {
+      name: 'Guest Buyer', contact: '9812045673', payment: 'UPI',
+      items: [{ id: 'prime', qty: 1 }]
+    }
+  });
+  check('guest order ok', guestOrder.status === 201, JSON.stringify(guestOrder.json));
+  check('guest order UPI QR mila', !!(guestOrder.json.upi && guestOrder.json.upi.qr.startsWith('data:image/png')));
+  check('upi link amount prefilled', /am=99\.00/.test(guestOrder.json.upi.upiLink));
+  check('order response me payee name plain field nahi', !('upiPayeeName' in (guestOrder.json.upi || {})) && !('upiId' in (guestOrder.json.upi || {})));
+
+  // Logged-in order account se juda
+  const myOrder = await req('POST', '/api/orders', {
+    cookie: custCookie,
+    body: {
+      name: 'Real User', contact: '7654098123', payment: 'UPI', promoCode: 'WELCOME10',
+      items: [{ id: 'netflix', qty: 1 }]
+    }
+  });
+  check('account order ok + promo', myOrder.status === 201 && myOrder.json.order.total === 135, JSON.stringify(myOrder.json));
+  const myOrders = await req('GET', '/api/auth/orders', { cookie: custCookie });
+  check('my orders me record', myOrders.json.orders.length === 1 && myOrders.json.orders[0].id === myOrder.json.order.id);
+  const payInfo = await req('GET', `/api/auth/orders/${myOrder.json.order.id}/payment`, { cookie: custCookie });
+  check('account se dobara QR', payInfo.status === 200 && !!payInfo.json.payment.qr);
+
+  // UTR submit + duplicate block
+  const utrSubmit = await req('POST', `/api/orders/${myOrder.json.order.id}/utr`, {
+    cookie: custCookie, headers: { 'x-csrf-token': custCsrf },
+    body: { utr: '123456789012' }
+  });
+  check('utr submit ok', utrSubmit.status === 200, JSON.stringify(utrSubmit.json));
+  const dupUtr = await req('POST', `/api/orders/${guestOrder.json.order.id}/utr`, {
+    body: { utr: '123456789012', payToken: guestOrder.json.payToken }
+  });
+  check('duplicate utr blocked', dupUtr.status === 400 && /already used/.test(dupUtr.json.error));
+  const badToken = await req('POST', `/api/orders/${guestOrder.json.order.id}/utr`, {
+    body: { utr: '999888777666', payToken: 'wrong' }
+  });
+  check('guest bina token utr nahi', badToken.status === 403);
+
+  // Relay bill queue me Approve/Reject button
+  const relayHeaders = { 'x-otp-relay-secret': 'test-relay-secret-at-least-32-chars-long' };
+  const pending = await req('GET', '/api/admin/notify/pending', { headers: relayHeaders });
+  const upiBill = (pending.json.pending || []).find((n) => Array.isArray(n.buttons));
+  check('upi bill queue me button ke saath', !!upiBill &&
+    upiBill.buttons[0][0].callback_data === `store_pay:approved:${myOrder.json.order.id}`);
+  check('bill me website/email/utr/amount', !!upiBill &&
+    upiBill.text.includes('OTT MARKET') && upiBill.text.includes('123456789012') &&
+    upiBill.text.includes('₹135') && upiBill.text.includes('@gmail.com'));
+
+  // Telegram button approve (relay decide) + double approve block
+  const decide = await req('POST', '/api/admin/relay/payment-decide', {
+    headers: relayHeaders,
+    body: { orderId: myOrder.json.order.id, decision: 'approved' }
+  });
+  check('relay approve ok', decide.status === 200 && decide.json.status === 'approved');
+  const decideAgain = await req('POST', '/api/admin/relay/payment-decide', {
+    headers: relayHeaders,
+    body: { orderId: myOrder.json.order.id, decision: 'approved' }
+  });
+  check('double approve blocked', decideAgain.json.already === true);
+  const afterPaid = await req('GET', '/api/auth/orders', { cookie: custCookie });
+  check('account record PAID', afterPaid.json.orders[0].paymentStatus === 'paid' && afterPaid.json.orders[0].status === 'Paid');
+
+  // Reject flow (guest order)
+  const guestUtr = await req('POST', `/api/orders/${guestOrder.json.order.id}/utr`, {
+    body: { utr: '555444333222', payToken: guestOrder.json.payToken }
+  });
+  check('guest utr ok', guestUtr.status === 200);
+  const reject = await req('POST', '/api/admin/relay/payment-decide', {
+    headers: relayHeaders,
+    body: { orderId: guestOrder.json.order.id, decision: 'rejected' }
+  });
+  check('reject ok', reject.json.status === 'rejected');
+
+  // Admin login (password + Telegram OTP relay se) + settings
+  const adminLogin = await req('POST', '/api/admin/login', {
+    body: { password: 'test-admin-password-123' }
+  });
+  check('admin otp challenge', adminLogin.json.otpRequired === true);
+  const otpPending = await req('GET', '/api/admin/otp/pending', { headers: relayHeaders });
+  const adminOtp = otpPending.json.pending[0].otp;
+  const adminVerify = await req('POST', '/api/admin/login/otp', {
+    body: { challengeId: adminLogin.json.challengeId, otp: adminOtp }
+  });
+  const adminCookie = cookieFrom(adminVerify.setCookie, 'admin_session');
+  const adminCsrf = adminVerify.json.csrfToken;
+  check('admin login ok', adminVerify.status === 200 && !!adminCookie);
+  const settings = await req('GET', '/api/admin/settings', { cookie: adminCookie });
+  check('settings seed UPI', settings.json.settings.upiId === 'rishuboy@fam');
+  const saveSettings = await req('POST', '/api/admin/settings', {
+    cookie: adminCookie, headers: { 'x-csrf-token': adminCsrf },
+    body: {
+      upiId: 'rishuboy@fam', upiPayeeName: 'Rishu Raj', loginRequired: true,
+      googleClientId: 'test-client-id', googleClientSecret: 'test-google-secret-value',
+      emailProvider: 'resend', emailApiKey: 're_test_key_value', emailFrom: 'otp@example.com'
+    }
+  });
+  check('settings save ok', saveSettings.status === 200, JSON.stringify(saveSettings.json));
+  check('secret masked, plain nahi', saveSettings.json.settings.googleClientSecretMasked.startsWith('••••') &&
+    !JSON.stringify(saveSettings.json).includes('test-google-secret-value') &&
+    !JSON.stringify(saveSettings.json).includes('re_test_key_value'));
+  const dbRaw = fs.readFileSync(path.join(dataDir, 'db.json'), 'utf8');
+  check('db me secret plain nahi', !dbRaw.includes('test-google-secret-value') && !dbRaw.includes('re_test_key_value'));
+  const customers = await req('GET', '/api/admin/customers', { cookie: adminCookie });
+  check('admin customers list', customers.json.customers.length === 1 && customers.json.customers[0].paidTotal === 135);
+  const secLog = await req('GET', '/api/admin/security-log', { cookie: adminCookie });
+  check('security log me temp mail record', secLog.json.log.some((e) => e.event === 'temp_mail'));
+
+  // Login required ON: guest checkout band, logged-in chalu
+  const guestBlocked = await req('POST', '/api/orders', {
+    body: { name: 'Guest Buyer', contact: '9812045673', payment: 'UPI', items: [{ id: 'prime', qty: 1 }] }
+  });
+  check('loginRequired ON par guest band', guestBlocked.status === 401 && guestBlocked.json.loginRequired === true);
+  const loggedOrder = await req('POST', '/api/orders', {
+    cookie: custCookie,
+    body: { name: 'Real User', contact: '7654098123', payment: 'UPI', items: [{ id: 'prime', qty: 1 }] }
+  });
+  check('loginRequired ON par account order ok', loggedOrder.status === 201);
+
+  console.log(`\n${pass} pass, ${fail} fail`);
+  if (fail) console.log(serverLog.slice(-2000));
+  server.kill();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  process.exit(fail ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  console.log(serverLog.slice(-2000));
+  server.kill();
+  process.exit(1);
+});

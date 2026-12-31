@@ -3,12 +3,17 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const net = require('net');
+const tls = require('tls');
+let QRCode = null;
+try { QRCode = require('qrcode'); } catch { /* QR na bane to UPI link phir bhi chalega */ }
 
 const PORT = process.env.PORT || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
-const DB_FILE = path.join(ROOT, 'data', 'db.json');
+// DATA_DIR sirf local test ke liye hai; live par data/ folder hi chalega
+const DB_FILE = path.join(process.env.DATA_DIR || path.join(ROOT, 'data'), 'db.json');
 
 // ---------- Secrets (sirf environment se, code mein kabhi nahi) ----------
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
@@ -60,6 +65,29 @@ if (ADMIN_PASSWORD_HASH && !/^scrypt\$[0-9a-fA-F]+\$[0-9a-fA-F]+$/.test(ADMIN_PA
   console.error('SECURITY: ADMIN_PASSWORD_HASH ka format galat hai (scrypt$salt$hash hona chahiye) — isse login kabhi nahi hoga. npm run hash-password se naya hash banao.');
 }
 
+// ---------- Store settings (admin panel se badalte hain) ----------
+// UPI ID Roy ke scanner se seed hai, admin panel se kabhi bhi badli ja sakti hai.
+// Customer ko checkout par naam/UPI ID plain text mein NAHI dikhta, sirf QR dikhta hai.
+// Google/email keys admin panel se aati hain, encrypted save hoti hain (neeche dekho).
+function defaultSettings() {
+  return {
+    upiId: 'rishuboy@fam',
+    upiPayeeName: 'Rishu Raj',
+    loginRequired: false,
+    googleClientId: '',
+    googleClientSecretEnc: '',
+    emailProvider: '', // resend | brevo | sendgrid | smtp
+    emailApiKeyEnc: '',
+    emailFrom: '',
+    emailFromName: 'OTT MARKET',
+    smtpHost: '',
+    smtpPort: 587,
+    smtpUser: '',
+    smtpPassEnc: '',
+    smtpSecure: false
+  };
+}
+
 // ---------- Seed data ----------
 const seed = {
   products: [
@@ -74,6 +102,9 @@ const seed = {
     { id: 'photoshop', logo: 'logos/photoshop.png', stock: 0, name: 'Photoshop 2024', plan: 'Lifetime', price: 299, mrp: 1675, category: 'Software', badge: '', color: '#31a8ff', letter: 'Ps', desc: 'Full version for photo editing, with a setup guide.' }
   ],
   orders: [],
+  customers: [],
+  settings: defaultSettings(),
+  securityLog: [],
   promos: [
     { code: 'WELCOME10', type: 'percent', value: 10, minOrder: 0, maxDiscount: 0, expiresAt: '', useLimit: 0, usedCount: 0, active: true, createdAt: new Date().toISOString() }
   ]
@@ -208,6 +239,13 @@ function loadDB() {
         .map((x) => normalizePromo(x))
         .filter(Boolean);
     }
+    // Customer account + settings: purani db mein na hon to default se shuru karo,
+    // maujud hon to waisa hi rakho (Roy ki set ki hui UPI ID/keys restart par na udein)
+    parsed.customers = Array.isArray(parsed.customers)
+      ? parsed.customers.filter((c) => c && typeof c === 'object' && c.id && typeof c.email === 'string')
+      : [];
+    parsed.settings = { ...defaultSettings(), ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}) };
+    parsed.securityLog = Array.isArray(parsed.securityLog) ? parsed.securityLog.slice(0, 200) : [];
     return parsed;
   } catch {
     // db file hai lekin kharab hai to use seed se overwrite karne se pehle
@@ -230,6 +268,454 @@ function saveDB() {
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, DB_FILE); // atomic write, aadha data kabhi save nahi hoga
+}
+
+// ---------- Settings, secrets, customer account, UPI ----------
+// Admin panel mein dali gayi keys (Google secret, email API key, SMTP password)
+// db.json mein encrypted save hoti hain — plain kabhi nahi, aur admin panel/API
+// mein wapas sirf masked (••••1234) dikhti hain. Encryption key SESSION_SECRET
+// se banti hai, isliye Render par SESSION_SECRET pakka set rehna chahiye.
+const SETTINGS_KEY = crypto.createHash('sha256').update(`settings:${SIGNING_SECRET}`).digest();
+function encryptSecret(plain) {
+  if (!plain) return '';
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', SETTINGS_KEY, iv);
+  const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), enc.toString('base64url')].join('.');
+}
+function decryptSecret(stored) {
+  if (!stored || typeof stored !== 'string') return '';
+  const parts = stored.split('.');
+  if (parts.length !== 4 || parts[0] !== 'v1') return '';
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', SETTINGS_KEY, Buffer.from(parts[1], 'base64url'));
+    decipher.setAuthTag(Buffer.from(parts[2], 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(parts[3], 'base64url')), decipher.final()]).toString('utf8');
+  } catch { return ''; } // secret badal gaya ho to key dobara dalni padegi, crash nahi hoga
+}
+function maskSecret(plain) {
+  if (!plain) return '';
+  return '••••' + String(plain).slice(-4);
+}
+// Settings ka asal roop: db wali value pehle, khali ho to env var fallback.
+// Env fallback isliye hai ki Render redeploy par db reset ho jaye to bhi
+// UPI/Google/email setup env se wapas aa jaye (report mein limitation likhi hai).
+function getSettings() {
+  const s = { ...defaultSettings(), ...(db.settings || {}) };
+  const env = process.env;
+  return {
+    upiId: cleanText(s.upiId, 80) || cleanText(env.UPI_ID, 80),
+    upiPayeeName: cleanText(s.upiPayeeName, 60) || cleanText(env.UPI_PAYEE_NAME, 60) || 'OTT MARKET',
+    loginRequired: s.loginRequired === true,
+    googleClientId: cleanText(s.googleClientId, 200) || cleanText(env.GOOGLE_CLIENT_ID, 200),
+    googleClientSecret: decryptSecret(s.googleClientSecretEnc) || env.GOOGLE_CLIENT_SECRET || '',
+    emailProvider: cleanText(s.emailProvider, 20).toLowerCase() || cleanText(env.EMAIL_PROVIDER, 20).toLowerCase(),
+    emailApiKey: decryptSecret(s.emailApiKeyEnc) || env.EMAIL_API_KEY || '',
+    emailFrom: cleanText(s.emailFrom, 120) || cleanText(env.EMAIL_FROM, 120),
+    emailFromName: cleanText(s.emailFromName, 60) || 'OTT MARKET',
+    smtpHost: cleanText(s.smtpHost, 120) || cleanText(env.SMTP_HOST, 120),
+    smtpPort: Math.min(65535, Math.max(1, parseInt(s.smtpPort, 10) || parseInt(env.SMTP_PORT, 10) || 587)),
+    smtpUser: cleanText(s.smtpUser, 120) || cleanText(env.SMTP_USER, 120),
+    smtpPass: decryptSecret(s.smtpPassEnc) || env.SMTP_PASS || '',
+    smtpSecure: s.smtpSecure === true || env.SMTP_SECURE === '1'
+  };
+}
+const EMAIL_OTP_MOCK = !IS_PROD && process.env.EMAIL_OTP_MOCK === '1'; // sirf local test
+function emailOtpReady(s = getSettings()) {
+  if (EMAIL_OTP_MOCK) return true;
+  if (!s.emailFrom) return false;
+  if (['resend', 'brevo', 'sendgrid'].includes(s.emailProvider)) return !!s.emailApiKey;
+  if (s.emailProvider === 'smtp') return !!(s.smtpHost && s.smtpUser && s.smtpPass);
+  return false;
+}
+function googleReady(s = getSettings()) {
+  return !!(s.googleClientId && s.googleClientSecret);
+}
+function upiReady(s = getSettings()) {
+  return /^[A-Za-z0-9._-]{2,}@[A-Za-z][A-Za-z0-9]{1,}$/.test(s.upiId || '');
+}
+// Admin panel ko settings ka safe roop: keys masked, plain kabhi nahi
+function adminSettingsView() {
+  const s = getSettings();
+  return {
+    upiId: s.upiId,
+    upiPayeeName: s.upiPayeeName,
+    loginRequired: s.loginRequired,
+    googleClientId: s.googleClientId,
+    googleClientSecretMasked: maskSecret(s.googleClientSecret),
+    googleReady: googleReady(s),
+    emailProvider: s.emailProvider,
+    emailApiKeyMasked: maskSecret(s.emailApiKey),
+    emailFrom: s.emailFrom,
+    emailFromName: s.emailFromName,
+    smtpHost: s.smtpHost,
+    smtpPort: s.smtpPort,
+    smtpUser: s.smtpUser,
+    smtpPassMasked: maskSecret(s.smtpPass),
+    smtpSecure: s.smtpSecure,
+    emailOtpReady: emailOtpReady(s),
+    upiReady: upiReady(s)
+  };
+}
+
+// Fake/temp mail rok: sirf asli Gmail chalega. Temp-mail domain aaye to
+// alag se record hota hai taaki admin panel mein dikhe.
+const DISPOSABLE_DOMAINS = new Set([
+  'tempmail.com', 'temp-mail.org', 'temp-mail.io', '10minutemail.com', '10minutemail.net',
+  'guerrillamail.com', 'guerrillamail.net', 'guerrillamail.org', 'sharklasers.com',
+  'mailinator.com', 'mailinator.net', 'yopmail.com', 'yopmail.net', 'throwawaymail.com',
+  'fakeinbox.com', 'getnada.com', 'nada.email', 'maildrop.cc', 'dispostable.com',
+  'mintemail.com', 'mytemp.email', 'tempmailo.com', 'tempinbox.com', 'burnermail.io',
+  'mailnesia.com', 'trashmail.com', 'trashmail.net', 'wegwerfmail.de', 'emailondeck.com',
+  'moakt.com', 'mohmal.com', 'anonbox.net', 'spamgourmet.com', 'mailcatch.com',
+  'inboxbear.com', 'fakemail.net', 'generator.email', 'tempmailaddress.com',
+  'disposablemail.com', 'mailtemp.net', 'tmpmail.org', 'tmpmail.net', 'tmail.ws',
+  'luxusmail.org', 'mailforspam.com', 'spambox.us', 'tempmail.plus', 'fexpost.com',
+  'mailbox.in.ua', 'dropmail.me', 'harakirimail.com', 'inboxkitten.com', 'getairmail.com'
+]);
+function normalizeEmail(raw) {
+  const email = cleanText(raw, 120).toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._%+-]*@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) return null;
+  return email;
+}
+// Gmail ki pehchan: dots aur +tag hata kar ek hi account banta hai,
+// taaki ek hi Gmail se kai account na ban sakein (ek email = ek account).
+function canonicalEmail(email) {
+  const [local, domain] = String(email).split('@');
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    return local.split('+')[0].replace(/\./g, '') + '@gmail.com';
+  }
+  return email;
+}
+function emailLoginCheck(email) {
+  // Wapas { ok } ya { error, reason } — reason admin security log ke liye hai
+  if (!email) return { error: 'Please enter a correct email address.', reason: 'bad_email' };
+  const domain = email.split('@')[1];
+  if (DISPOSABLE_DOMAINS.has(domain)) {
+    return { error: 'Temporary email addresses are not allowed. Please use your real Gmail address.', reason: 'temp_mail' };
+  }
+  if (domain !== 'gmail.com' && domain !== 'googlemail.com') {
+    return { error: 'Only Gmail addresses can sign in. Please use your Gmail address (like yourname@gmail.com).', reason: 'not_gmail' };
+  }
+  return { ok: true };
+}
+// Blocked/fake attempts ka record admin panel ke liye (OTP/secret kabhi nahi)
+function securityLog(event, email, ip, detail) {
+  if (!Array.isArray(db.securityLog)) db.securityLog = [];
+  db.securityLog.unshift({
+    time: new Date().toISOString(), event,
+    email: cleanText(email, 120), ip: cleanText(ip, 60), detail: cleanText(detail, 160)
+  });
+  db.securityLog = db.securityLog.slice(0, 200);
+  saveDB();
+  audit('security_' + event, { ip });
+}
+
+// Customer sessions: admin jaisa hi, cookie mein random token, server par hash
+const customerSessions = new Map(); // tokenHash -> { customerId, csrf, expires }
+const CUSTOMER_SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+function createCustomerSession(customerId) {
+  const now = Date.now();
+  for (const [key, session] of customerSessions) {
+    if (session.expires < now) customerSessions.delete(key);
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  const csrf = crypto.randomBytes(32).toString('hex');
+  customerSessions.set(sha256(token).toString('hex'), {
+    customerId, csrf, expires: now + CUSTOMER_SESSION_MS
+  });
+  return { token, csrf };
+}
+function getCustomerSession(req) {
+  const cookie = req.headers.cookie || '';
+  const match = cookie.match(/(?:^|;\s*)customer_session=([a-f0-9]{64})/);
+  if (!match) return null;
+  const key = sha256(match[1]).toString('hex');
+  const session = customerSessions.get(key);
+  if (!session) return null;
+  if (session.expires < Date.now()) { customerSessions.delete(key); return null; }
+  const customer = (db.customers || []).find((c) => c.id === session.customerId);
+  if (!customer) { customerSessions.delete(key); return null; }
+  return { key, csrf: session.csrf, customer };
+}
+function customerCookie(req, token, maxAgeSeconds) {
+  const https = IS_PROD || req.headers['x-forwarded-proto'] === 'https';
+  return `customer_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}${https ? '; Secure' : ''}`;
+}
+function customerSummary(c) {
+  return {
+    id: c.id, name: c.name || '', email: c.email, contact: c.contact || '',
+    googleLinked: !!c.googleLinked, createdAt: c.createdAt || null, lastLoginAt: c.lastLoginAt || null
+  };
+}
+function findCustomerByEmail(email) {
+  const canon = canonicalEmail(email);
+  return (db.customers || []).find((c) => canonicalEmail(c.email) === canon) || null;
+}
+
+// Email OTP challenges: email ke hisaab se, server par sirf HMAC hash.
+// Pakka rule: Google connect ho ya email dale, Gmail OTP verify hue bina
+// customer session/login kabhi nahi milega.
+const emailOtpChallenges = new Map(); // canonicalEmail -> { otpHash, expires, attempts, lastSentAt, name, googleName }
+const EMAIL_OTP_TTL_MS = 5 * 60 * 1000;
+const EMAIL_OTP_MAX_ATTEMPTS = 5;
+const EMAIL_OTP_RESEND_MS = 60 * 1000;
+function emailOtpHash(canon, otp) {
+  return crypto.createHmac('sha256', SIGNING_SECRET).update(`email-otp:${canon}:${otp}`).digest('hex');
+}
+
+// OTP email bhejna: provider admin panel se set hota hai (plug-in system).
+// Resend / Brevo / SendGrid API key se, ya apna SMTP. Key kabhi log nahi hoti.
+async function sendOtpEmail(toEmail, otp) {
+  const s = getSettings();
+  const subject = `${otp} is your OTT MARKET sign-in code`;
+  const text = `Hello,\n\nYour OTT MARKET sign-in code is: ${otp}\n\nThis code will expire in 5 minutes. If you did not ask for this code, please ignore this email and do not share the code with anyone.\n\n- OTT MARKET`;
+  if (EMAIL_OTP_MOCK) return true; // local test: asal email nahi jata
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    if (s.emailProvider === 'resend') {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.emailApiKey}` },
+        body: JSON.stringify({ from: `${s.emailFromName} <${s.emailFrom}>`, to: [toEmail], subject, text })
+      });
+      return res.ok;
+    }
+    if (s.emailProvider === 'brevo') {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', 'api-key': s.emailApiKey },
+        body: JSON.stringify({
+          sender: { name: s.emailFromName, email: s.emailFrom },
+          to: [{ email: toEmail }], subject, textContent: text
+        })
+      });
+      return res.ok;
+    }
+    if (s.emailProvider === 'sendgrid') {
+      const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.emailApiKey}` },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: toEmail }] }],
+          from: { email: s.emailFrom, name: s.emailFromName },
+          subject, content: [{ type: 'text/plain', value: text }]
+        })
+      });
+      return res.status >= 200 && res.status < 300;
+    }
+    if (s.emailProvider === 'smtp') {
+      return await sendSmtpEmail(s, toEmail, subject, text);
+    }
+    return false;
+  } catch (err) {
+    audit('otp_email_send_fail', { provider: s.emailProvider, error: String(err && err.name) });
+    return false;
+  } finally { clearTimeout(timer); }
+}
+// Chhota SMTP client (bina extra package ke): 465 par seedha TLS,
+// 587 par STARTTLS, AUTH LOGIN. Password sirf server se SMTP server ko jata hai.
+function sendSmtpEmail(s, toEmail, subject, text) {
+  return new Promise((resolve) => {
+    let socket = null;
+    let buffer = '';
+    let step = 0;
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      try { if (socket) socket.destroy(); } catch { /* band ho chuka */ }
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), 12000);
+    timer.unref();
+    const send = (line) => socket.write(line + '\r\n');
+    const b64 = (v) => Buffer.from(String(v), 'utf8').toString('base64');
+    const steps = [
+      () => send(`EHLO ott-market-store`),
+      () => {
+        if (!s.smtpSecure && s.smtpPort === 587) { send('STARTTLS'); return 'starttls'; }
+        send('AUTH LOGIN'); return 'auth';
+      },
+      () => send(b64(s.smtpUser)),
+      () => send(b64(s.smtpPass)),
+      () => send(`MAIL FROM:<${s.emailFrom}>`),
+      () => send(`RCPT TO:<${toEmail}>`),
+      () => send('DATA'),
+      () => {
+        send(`From: ${s.emailFromName} <${s.emailFrom}>\r\nTo: <${toEmail}>\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text.replace(/\n/g, '\r\n')}\r\n.`);
+      },
+      () => send('QUIT')
+    ];
+    let awaitingStartTls = false;
+    function onData(chunk) {
+      buffer += chunk.toString('utf8');
+      const lines = buffer.split('\r\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!/^\d{3}[ -]/.test(line)) continue;
+        if (line[3] === '-') continue; // multi-line jawab, aakhri line ka wait karo
+        const code = parseInt(line.slice(0, 3), 10);
+        if (code >= 400) return done(false);
+        if (awaitingStartTls) {
+          awaitingStartTls = false;
+          const plain = socket;
+          plain.removeListener('data', onData);
+          socket = tls.connect({ socket: plain, servername: s.smtpHost }, () => {
+            socket.on('data', onData);
+            socket.on('error', () => done(false));
+            send('EHLO ott-market-store');
+            step = 2; // agla step AUTH LOGIN hoga (steps[2] se pehle wala haath se)
+            // AUTH LOGIN yahin bhej do, phir steps username se chalenge
+            send('AUTH LOGIN');
+          });
+          socket.on('error', () => done(false));
+          return;
+        }
+        if (step >= steps.length) return done(true);
+        const action = steps[step]();
+        step += 1;
+        if (action === 'starttls') awaitingStartTls = true;
+        if (step > steps.length) return done(true);
+      }
+    }
+    const connectOpts = { host: s.smtpHost, port: s.smtpPort, servername: s.smtpHost };
+    socket = s.smtpSecure || s.smtpPort === 465
+      ? tls.connect(connectOpts, () => {})
+      : net.connect(connectOpts, () => {});
+    socket.setTimeout(12000, () => done(false));
+    socket.on('data', onData);
+    socket.on('error', () => done(false));
+  });
+}
+
+// Google connect ke baad pending profile: signed cookie mein email+naam,
+// lekin login tabhi milega jab Gmail OTP bhi verify ho jaye (pakka rule).
+function signPendingGoogle(profile) {
+  const payload = Buffer.from(JSON.stringify({
+    email: profile.email, name: profile.name || '',
+    exp: Date.now() + 15 * 60 * 1000
+  }), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(`google-pending:${payload}`).digest('base64url');
+  return `${payload}.${sig}`;
+}
+function readPendingGoogle(req) {
+  const cookie = req.headers.cookie || '';
+  const match = cookie.match(/(?:^|;\s*)google_pending=([A-Za-z0-9_.-]+)/);
+  if (!match) return null;
+  const [payload, sig] = match[1].split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(`google-pending:${payload}`).digest('base64url');
+  if (!safeEqual(sig, expected)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!data.email || data.exp < Date.now()) return null;
+    return data;
+  } catch { return null; }
+}
+function baseUrl(req) {
+  const env = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL;
+  if (env) return env.replace(/\/$/, '');
+  const proto = req.headers['x-forwarded-proto'] || (IS_PROD ? 'https' : 'http');
+  return `${proto}://${req.headers.host || 'localhost'}`;
+}
+
+// UPI scanner payment: dynamic QR mein amount pehle se bhara hota hai.
+// Checkout page par naam/UPI ID plain text mein kabhi nahi dikhta —
+// sirf QR image, amount aur "Scan with any UPI app" dikhta hai.
+// (QR scan karne par customer ke UPI app mein payee naam dikhega hi,
+// ye UPI ka rule hai, website se chhupaya nahi ja sakta.)
+function upiPayLink(order) {
+  const s = getSettings();
+  const params = new URLSearchParams({
+    pa: s.upiId, pn: s.upiPayeeName,
+    am: Number(order.total).toFixed(2), cu: 'INR',
+    tn: `OTT MARKET ${order.id}`
+  });
+  return `upi://pay?${params.toString()}`;
+}
+async function upiPaymentInfo(order) {
+  const s = getSettings();
+  if (!upiReady(s) || order.paymentStatus === 'paid' || order.status === 'Cancelled') return null;
+  const link = upiPayLink(order);
+  let qr = '';
+  if (QRCode) {
+    try {
+      qr = await QRCode.toDataURL(link, { width: 360, margin: 2, errorCorrectionLevel: 'M' });
+    } catch { qr = ''; }
+  }
+  // Naam/UPI ID alag field mein mat bhejo, page par sirf QR + amount dikhega
+  return { amount: order.total, upiLink: link, qr };
+}
+function orderPayToken(order) {
+  return crypto.createHmac('sha256', SIGNING_SECRET)
+    .update(`pay:${order.id}:${order.createdAt}`).digest('hex').slice(0, 40);
+}
+function normalizeUtr(raw) {
+  const utr = cleanText(raw, 30).toUpperCase().replace(/[\s-]/g, '');
+  return /^[A-Z0-9]{6,22}$/.test(utr) ? utr : null;
+}
+// UPI payment approve/reject: admin panel aur Telegram button dono yahi chalate hain.
+// Double-approve block hai: ek baar decide ho jaye to dobara kuch nahi badlega.
+function decideUpiPayment(order, decision, via) {
+  if (order.paymentStatus === 'paid') {
+    return { already: true, status: 'approved', order };
+  }
+  if (order.paymentStatus !== 'verification_pending') {
+    if (order.paymentStatus === 'rejected' && decision === 'rejected') {
+      return { already: true, status: 'rejected', order };
+    }
+    return { error: 'This order has no payment waiting for verification.' };
+  }
+  if (decision === 'approved') {
+    order.paymentStatus = 'paid';
+    order.paidAt = new Date().toISOString();
+    order.paymentVerifiedVia = via;
+    if (order.status === 'Pending') order.status = 'Paid';
+    if (order.status === 'Cancelled' && order.stockRestored) {
+      for (const item of order.items) {
+        const product = db.products.find((x) => x.id === item.id);
+        if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
+      }
+      order.stockRestored = false;
+      order.status = 'Paid';
+    }
+  } else {
+    order.paymentStatus = 'rejected';
+    order.paymentRejectedAt = new Date().toISOString();
+    order.paymentVerifiedVia = via;
+  }
+  saveDB();
+  audit('upi_payment_decided', { orderId: order.id, decision, via });
+  return { status: decision, order };
+}
+function upiBillMessage(order) {
+  const lines = [
+    '🧾 UPI Payment Bill — OTT MARKET',
+    '━━━━━━━━━━━━━━',
+    'Website: OTT MARKET',
+    `Order ID: ${order.id}`,
+    `Naam: ${order.name}`,
+    `Email: ${order.customerEmail || '-'}`,
+    `Contact: ${order.contact}`,
+    '━━━━━━━━━━━━━━'
+  ];
+  order.items.forEach((item, i) => {
+    lines.push(`${i + 1}. ${item.name}${item.plan ? ` (${item.plan})` : ''}`);
+    lines.push(`   ₹${item.price} × ${item.qty} = ₹${item.price * item.qty}`);
+  });
+  lines.push('━━━━━━━━━━━━━━');
+  if (order.promoCode && order.promoDiscount > 0) {
+    lines.push(`🎟️ Promo ${order.promoCode}: -₹${order.promoDiscount}`);
+  }
+  lines.push(`Amount: ₹${order.total}`);
+  lines.push(`UTR: ${order.utr}`);
+  lines.push('Payment: UPI scanner (UTR submit hua hai, verify karo)');
+  lines.push(`Time: ${formatIST(order.utrSubmittedAt || Date.now())} IST`);
+  lines.push('━━━━━━━━━━━━━━');
+  lines.push('UPI app/bank mein UTR check karke neeche Approve ya Reject dabao. Approve par order PAID mark ho jayega aur customer ke account mein record update ho jayega.');
+  return lines.join('\n');
 }
 
 // ---------- Security helpers ----------
@@ -510,7 +996,10 @@ async function notifyAdmin(text, meta = {}) {
   // warna sirf OTP bot set hone par order ki khabar kabhi nahi milti thi
   const token = TELEGRAM_BOT_TOKEN || ADMIN_OTP_BOT_TOKEN;
   if (ADMIN_TELEGRAM_CHAT_ID && token) {
-    await telegramAPI('sendMessage', { chat_id: ADMIN_TELEGRAM_CHAT_ID, text }, token);
+    await telegramAPI('sendMessage', {
+      chat_id: ADMIN_TELEGRAM_CHAT_ID, text,
+      ...(meta.buttons ? { reply_markup: { inline_keyboard: meta.buttons } } : {})
+    }, token);
     return;
   }
   if (ADMIN_OTP_RELAY_SECRET) {
@@ -526,7 +1015,10 @@ async function notifyAdmin(text, meta = {}) {
       fetchedAt: null,
       attempts: 0,
       ...(meta.orderId ? { orderId: String(meta.orderId) } : {}),
-      ...(meta.contact ? { contact: String(meta.contact) } : {})
+      ...(meta.contact ? { contact: String(meta.contact) } : {}),
+      // Approve/Reject button (UPI bill): poller inhe bill ke neeche lagata hai,
+      // button dabne par decision relay secret se wapas server par aata hai
+      ...(Array.isArray(meta.buttons) ? { buttons: meta.buttons } : {})
     });
     while (pendingNotifications.length > NOTIFY_QUEUE_MAX) {
       pendingNotifications.shift(); // sabse purani hatao
@@ -550,6 +1042,7 @@ function orderBillMessage(order, heading, paymentLine, when) {
     '━━━━━━━━━━━━━━',
     `Order ID: ${order.id}`,
     `Naam: ${order.name}`,
+    ...(order.customerEmail ? [`Email: ${order.customerEmail}`] : []),
     `Contact: ${order.contact}`,
     '━━━━━━━━━━━━━━'
   ];
@@ -986,11 +1479,329 @@ const server = http.createServer(async (req, res) => {
     if (!rateLimit(`all:${ip}`, 600, 15 * 60 * 1000)) return sendJSON(res, 429, { error: 'Too many requests. Please try again after some time.' });
 
     if (p === '/api/config' && req.method === 'GET') {
+      const s = getSettings();
       return sendJSON(res, 200, {
         telegramPaymentEnabled: PAYMENT_ENABLED,
         telegramBotUsername: PAYMENT_ENABLED ? TELEGRAM_BOT_USERNAME : '',
         // Checkout success par "Telegram par Order Confirm Karo" button ke liye
-        orderBotUsername: ORDER_BOT_USERNAME
+        orderBotUsername: ORDER_BOT_USERNAME,
+        // Customer account + UPI scanner: naam/UPI ID yahan kabhi mat bhejo
+        upiEnabled: upiReady(s),
+        loginRequired: s.loginRequired,
+        googleEnabled: googleReady(s),
+        emailOtpEnabled: emailOtpReady(s)
+      });
+    }
+
+    // ---------- Customer account (Gmail OTP pakka rule) ----------
+    // Google connect ho ya email dale, Gmail par gaya OTP verify hue bina
+    // session/login kabhi nahi milega. Fake/temp mail block hai.
+    if (p === '/api/auth/otp/request' && req.method === 'POST') {
+      const body = await readBody(req);
+      // Bot protection: honeypot bhara ho ya form palak jhapakte bhar diya
+      // gaya ho (2 second se kam) to chup-chaap rok do, OTP mat bhejo
+      const formMs = Number(body.formMs);
+      if (body.website || (Number.isFinite(formMs) && formMs > 0 && formMs < 2000)) {
+        securityLog('bot_blocked', body.email, ip, 'OTP form bot check failed');
+        return sendJSON(res, 400, { error: 'Your request could not be completed. Please refresh the page and try again.' });
+      }
+      const email = normalizeEmail(body.email);
+      const check = emailLoginCheck(email);
+      if (!check.ok) {
+        securityLog(check.reason, body.email, ip, 'OTP request blocked');
+        return sendJSON(res, 400, { error: check.error });
+      }
+      if (!emailOtpReady()) {
+        return sendJSON(res, 503, { error: 'Email sign-in is being set up. Please try again after some time, or place your order as a guest for now.' });
+      }
+      const canon = canonicalEmail(email);
+      if (!rateLimitCheck(`email-otp-req:${ip}`, 10, 60 * 60 * 1000) ||
+          !rateLimitCheck(`email-otp-req:${canon}`, 5, 60 * 60 * 1000)) {
+        securityLog('otp_rate_limited', email, ip, 'Too many OTP requests');
+        return sendJSON(res, 429, { error: 'Too many OTP requests. Please try again after one hour.' });
+      }
+      const existing = emailOtpChallenges.get(canon);
+      if (existing && Date.now() - existing.lastSentAt < EMAIL_OTP_RESEND_MS) {
+        return sendJSON(res, 429, { error: 'OTP already sent. Please wait 1 minute before asking for a new OTP.' });
+      }
+      const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+      const pendingGoogle = readPendingGoogle(req);
+      emailOtpChallenges.set(canon, {
+        otpHash: emailOtpHash(canon, otp),
+        expires: Date.now() + EMAIL_OTP_TTL_MS,
+        attempts: 0,
+        lastSentAt: Date.now(),
+        name: cleanText(body.name, 60),
+        googleName: pendingGoogle && canonicalEmail(pendingGoogle.email) === canon ? pendingGoogle.name : ''
+      });
+      const sent = await sendOtpEmail(email, otp);
+      if (!sent) {
+        emailOtpChallenges.delete(canon);
+        audit('customer_otp_send_failed', { ip });
+        return sendJSON(res, 503, { error: 'We could not send the OTP email right now. Please try again after some time.' });
+      }
+      rateLimitHit(`email-otp-req:${ip}`);
+      rateLimitHit(`email-otp-req:${canon}`);
+      audit('customer_otp_sent', { ip });
+      return sendJSON(res, 200, {
+        ok: true, expiresInSeconds: EMAIL_OTP_TTL_MS / 1000,
+        // Sirf local test mode mein (live par kabhi nahi)
+        ...(EMAIL_OTP_MOCK ? { devOtp: otp } : {})
+      });
+    }
+
+    if (p === '/api/auth/otp/verify' && req.method === 'POST') {
+      const body = await readBody(req);
+      const email = normalizeEmail(body.email);
+      const check = emailLoginCheck(email);
+      if (!check.ok) {
+        securityLog(check.reason, body.email, ip, 'OTP verify blocked');
+        return sendJSON(res, 400, { error: check.error });
+      }
+      if (!rateLimitCheck(`email-otp-verify:${ip}`, 20, 15 * 60 * 1000)) {
+        return sendJSON(res, 429, { error: 'Too many wrong OTP tries. Please try again after 15 minutes.' });
+      }
+      const canon = canonicalEmail(email);
+      const challenge = emailOtpChallenges.get(canon);
+      const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
+      if (!challenge || challenge.expires < Date.now()) {
+        emailOtpChallenges.delete(canon);
+        return sendJSON(res, 401, { error: 'The OTP has expired. Please ask for a new OTP.', otpExpired: true });
+      }
+      const valid = /^\d{6}$/.test(otp) &&
+        crypto.timingSafeEqual(Buffer.from(emailOtpHash(canon, otp), 'hex'), Buffer.from(challenge.otpHash, 'hex'));
+      if (!valid) {
+        rateLimitHit(`email-otp-verify:${ip}`);
+        challenge.attempts += 1;
+        if (challenge.attempts >= EMAIL_OTP_MAX_ATTEMPTS) {
+          emailOtpChallenges.delete(canon);
+          securityLog('otp_locked', email, ip, 'Too many wrong OTP tries, OTP closed');
+          return sendJSON(res, 401, { error: 'Too many wrong OTP tries. This OTP is now closed. Please ask for a new OTP.', otpExpired: true });
+        }
+        await new Promise((r) => setTimeout(r, 400));
+        return sendJSON(res, 401, { error: `Wrong OTP. Tries left: ${EMAIL_OTP_MAX_ATTEMPTS - challenge.attempts}.` });
+      }
+      emailOtpChallenges.delete(canon); // OTP ek hi baar chalega
+      // Ek Gmail = ek account (dots/+tag wale roop bhi wahi account)
+      let customer = findCustomerByEmail(email);
+      const pendingGoogle = readPendingGoogle(req);
+      const viaGoogle = !!(pendingGoogle && canonicalEmail(pendingGoogle.email) === canon);
+      if (!customer) {
+        customer = {
+          id: 'C' + crypto.randomBytes(6).toString('hex').toUpperCase(),
+          name: challenge.name || challenge.googleName || cleanText(body.name, 60) || email.split('@')[0],
+          email, contact: '', googleLinked: viaGoogle,
+          createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString()
+        };
+        if (!Array.isArray(db.customers)) db.customers = [];
+        db.customers.push(customer);
+      } else {
+        if (!customer.name && (challenge.name || challenge.googleName)) {
+          customer.name = challenge.name || challenge.googleName;
+        }
+        if (viaGoogle) customer.googleLinked = true;
+        customer.lastLoginAt = new Date().toISOString();
+      }
+      saveDB();
+      const { token, csrf } = createCustomerSession(customer.id);
+      audit('customer_login_ok', { ip, viaGoogle });
+      return sendJSON(res, 200, { ok: true, customer: customerSummary(customer), csrfToken: csrf },
+        { 'Set-Cookie': customerCookie(req, token, CUSTOMER_SESSION_MS / 1000) });
+    }
+
+    // Google connect (plug-in): admin panel mein Client ID/secret dalte hi chalu.
+    // Google se wapas aane par bhi Gmail OTP verify karna padega, tabhi login.
+    if (p === '/api/auth/google' && req.method === 'GET') {
+      const s = getSettings();
+      if (!googleReady(s)) {
+        res.writeHead(302, { Location: '/account.html?google=setup', ...SECURITY_HEADERS });
+        return res.end();
+      }
+      const state = crypto.randomBytes(16).toString('hex');
+      const params = new URLSearchParams({
+        client_id: s.googleClientId,
+        redirect_uri: `${baseUrl(req)}/api/auth/google/callback`,
+        response_type: 'code', scope: 'openid email profile',
+        state, prompt: 'select_account'
+      });
+      const https = IS_PROD || req.headers['x-forwarded-proto'] === 'https';
+      res.writeHead(302, {
+        Location: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+        'Set-Cookie': `google_state=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${https ? '; Secure' : ''}`,
+        ...SECURITY_HEADERS
+      });
+      return res.end();
+    }
+    if (p === '/api/auth/google/callback' && req.method === 'GET') {
+      const s = getSettings();
+      const fail = (reason) => {
+        res.writeHead(302, { Location: `/account.html?google=${reason}`, ...SECURITY_HEADERS });
+        return res.end();
+      };
+      if (!googleReady(s)) return fail('setup');
+      const cookie = req.headers.cookie || '';
+      const stateMatch = cookie.match(/(?:^|;\s*)google_state=([a-f0-9]{32})/);
+      if (!stateMatch || !safeEqual(url.searchParams.get('state') || '', stateMatch[1])) {
+        securityLog('google_state_mismatch', '', ip, 'Google login state check failed');
+        return fail('failed');
+      }
+      const code = url.searchParams.get('code') || '';
+      if (!code) return fail('failed');
+      try {
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            code, client_id: s.googleClientId, client_secret: s.googleClientSecret,
+            redirect_uri: `${baseUrl(req)}/api/auth/google/callback`,
+            grant_type: 'authorization_code'
+          })
+        });
+        const tokenData = await tokenRes.json().catch(() => null);
+        if (!tokenRes.ok || !tokenData || !tokenData.access_token) return fail('failed');
+        const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+          headers: { Authorization: `Bearer ${tokenData.access_token}` }
+        });
+        const info = await infoRes.json().catch(() => null);
+        if (!infoRes.ok || !info || !info.email) return fail('failed');
+        // Sirf verified Gmail accept hoga, fake/temp kabhi nahi
+        const email = normalizeEmail(info.email);
+        if (info.email_verified !== true && info.email_verified !== 'true') {
+          securityLog('google_unverified', info.email, ip, 'Google email not verified');
+          return fail('unverified');
+        }
+        const check = emailLoginCheck(email);
+        if (!check.ok) {
+          securityLog(check.reason, info.email, ip, 'Google login blocked');
+          return fail('blocked');
+        }
+        const https = IS_PROD || req.headers['x-forwarded-proto'] === 'https';
+        const pending = signPendingGoogle({ email, name: cleanText(info.name, 60) });
+        res.writeHead(302, {
+          Location: `/account.html?google=otp&email=${encodeURIComponent(email)}`,
+          'Set-Cookie': `google_pending=${pending}; HttpOnly; SameSite=Lax; Path=/; Max-Age=900${https ? '; Secure' : ''}`,
+          ...SECURITY_HEADERS
+        });
+        return res.end();
+      } catch (err) {
+        audit('google_login_fail', { ip, error: String(err && err.name) });
+        return fail('failed');
+      }
+    }
+
+    if (p === '/api/auth/me' && req.method === 'GET') {
+      const session = getCustomerSession(req);
+      if (!session) return sendJSON(res, 401, { error: 'Please sign in first.' });
+      return sendJSON(res, 200, { ok: true, customer: customerSummary(session.customer), csrfToken: session.csrf });
+    }
+    if (p === '/api/auth/logout' && req.method === 'POST') {
+      const session = getCustomerSession(req);
+      if (session) {
+        if (!safeEqual(req.headers['x-csrf-token'] || '', session.csrf)) {
+          return sendJSON(res, 403, { error: 'Wrong security token. Please refresh the page.' });
+        }
+        customerSessions.delete(session.key);
+      }
+      return sendJSON(res, 200, { ok: true }, { 'Set-Cookie': customerCookie(req, '', 0) });
+    }
+    if (p === '/api/auth/profile' && req.method === 'POST') {
+      const session = getCustomerSession(req);
+      if (!session) return sendJSON(res, 401, { error: 'Please sign in first.' });
+      if (!safeEqual(req.headers['x-csrf-token'] || '', session.csrf)) {
+        return sendJSON(res, 403, { error: 'Wrong security token. Please refresh the page.' });
+      }
+      const body = await readBody(req);
+      const name = cleanText(body.name, 60);
+      if (name.length >= 2) session.customer.name = name;
+      if (body.contact !== undefined && cleanText(body.contact, 60)) {
+        const contact = normalizeContact(body.contact);
+        if (!contact) return sendJSON(res, 400, { error: CONTACT_ERROR });
+        session.customer.contact = contact;
+      }
+      saveDB();
+      return sendJSON(res, 200, { ok: true, customer: customerSummary(session.customer) });
+    }
+    // Mere orders + payment record (account dashboard)
+    if (p === '/api/auth/orders' && req.method === 'GET') {
+      const session = getCustomerSession(req);
+      if (!session) return sendJSON(res, 401, { error: 'Please sign in first.' });
+      const mine = db.orders
+        .filter((o) => o.customerId === session.customer.id)
+        .map((o) => ({
+          id: o.id, items: o.items, subtotal: o.subtotal || o.total,
+          promoCode: o.promoCode || '', promoDiscount: o.promoDiscount || 0,
+          total: o.total, status: o.status, payment: o.payment,
+          paymentStatus: o.paymentStatus || 'unpaid',
+          utr: o.utr || '', createdAt: o.createdAt,
+          paidAt: o.paidAt || null, utrSubmittedAt: o.utrSubmittedAt || null
+        }));
+      return sendJSON(res, 200, { ok: true, orders: mine });
+    }
+    // Apne order ke liye dobara QR (account se pay karna ho to)
+    const myPayMatch = p.match(/^\/api\/auth\/orders\/([A-Za-z0-9-]+)\/payment$/);
+    if (myPayMatch && req.method === 'GET') {
+      const session = getCustomerSession(req);
+      if (!session) return sendJSON(res, 401, { error: 'Please sign in first.' });
+      const order = db.orders.find((o) => o.id === myPayMatch[1] && o.customerId === session.customer.id);
+      if (!order) return sendJSON(res, 404, { error: 'Order not found.' });
+      const info = await upiPaymentInfo(order);
+      if (!info) return sendJSON(res, 400, { error: 'UPI payment is not available for this order right now.' });
+      return sendJSON(res, 200, { ok: true, orderId: order.id, payment: info });
+    }
+    // UTR submit: account wala apne order par, guest order ke pay token se.
+    // Duplicate UTR block hai, bill Approve/Reject button ke saath Roy ko jata hai.
+    const utrMatch = p.match(/^\/api\/orders\/([A-Za-z0-9-]+)\/utr$/);
+    if (utrMatch && req.method === 'POST') {
+      if (!rateLimit(`utr:${ip}`, 20, 60 * 60 * 1000)) {
+        return sendJSON(res, 429, { error: 'Too many tries. Please try again after one hour.' });
+      }
+      const body = await readBody(req);
+      const order = db.orders.find((o) => o.id === utrMatch[1]);
+      if (!order) return sendJSON(res, 404, { error: 'Order not found.' });
+      const session = getCustomerSession(req);
+      const ownsOrder = session && order.customerId === session.customer.id;
+      const tokenOk = typeof body.payToken === 'string' && safeEqual(body.payToken, orderPayToken(order));
+      if (!ownsOrder && !tokenOk) {
+        return sendJSON(res, 403, { error: 'Please sign in with the account used for this order.' });
+      }
+      if (ownsOrder && !tokenOk && !safeEqual(req.headers['x-csrf-token'] || '', session.csrf)) {
+        return sendJSON(res, 403, { error: 'Wrong security token. Please refresh the page.' });
+      }
+      if (order.status === 'Cancelled') {
+        return sendJSON(res, 400, { error: 'This order is cancelled. Please do not pay for it.' });
+      }
+      if (order.paymentStatus === 'paid') {
+        return sendJSON(res, 400, { error: 'Payment for this order is already done.' });
+      }
+      const utr = normalizeUtr(body.utr);
+      if (!utr) {
+        return sendJSON(res, 400, { error: 'Please enter a correct UTR / transaction ID from your UPI app (6-22 letters or numbers).' });
+      }
+      if (order.utr === utr && order.paymentStatus === 'verification_pending') {
+        return sendJSON(res, 200, { ok: true, already: true, message: 'Your payment details are already received. Verification may take some time.' });
+      }
+      const duplicate = db.orders.find((o) => o.id !== order.id && o.utr === utr &&
+        ['verification_pending', 'paid'].includes(o.paymentStatus));
+      if (duplicate) {
+        securityLog('duplicate_utr', order.customerEmail || '', ip, `Duplicate UTR tried on order ${order.id}`);
+        return sendJSON(res, 400, { error: 'This UTR / transaction ID is already used for another order. Please check your UPI app and enter the correct UTR.' });
+      }
+      order.utr = utr;
+      order.payment = 'UPI';
+      order.paymentStatus = 'verification_pending';
+      order.utrSubmittedAt = new Date().toISOString();
+      saveDB();
+      audit('utr_submitted', { orderId: order.id, total: order.total });
+      notifyAdmin(upiBillMessage(order), {
+        orderId: order.id, contact: order.contact,
+        buttons: [[
+          { text: '✅ Approve', callback_data: `store_pay:approved:${order.id}` },
+          { text: '❌ Reject', callback_data: `store_pay:rejected:${order.id}` }
+        ]]
+      }).catch(() => {});
+      return sendJSON(res, 200, {
+        ok: true,
+        message: 'Payment details received. Verification may take some time. Your order will be marked PAID after we check the UTR.'
       });
     }
 
@@ -1037,8 +1848,19 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/orders' && req.method === 'POST') {
       const body = await readBody(req);
       if (body.website) return sendJSON(res, 400, { error: 'Your order could not be placed.' }); // honeypot: bot pakda gaya
-      const name = cleanText(body.name, 60);
-      const contact = normalizeContact(body.contact);
+      // Customer login required toggle (admin panel, default OFF):
+      // ON ho to bina Gmail OTP verified login ke checkout band.
+      // OFF ho to guest checkout chalta rahega, sale nahi rukegi.
+      const customerSession = getCustomerSession(req);
+      if (getSettings().loginRequired && !customerSession) {
+        return sendJSON(res, 401, {
+          error: 'Please sign in with your Gmail first. We will send an OTP to your Gmail, and after you verify it you can place your order.',
+          loginRequired: true
+        });
+      }
+      const name = cleanText(body.name, 60) || (customerSession ? customerSession.customer.name : '');
+      const contact = normalizeContact(body.contact) ||
+        (customerSession ? normalizeContact(customerSession.customer.contact) : null);
       const note = cleanText(body.note, 200);
       let payment = PAYMENT_METHODS.includes(body.payment) ? body.payment : 'Confirm on Telegram';
       // Telegram payment setup hi nahi hai to customer ko invoice ka jhootha
@@ -1109,6 +1931,9 @@ const server = http.createServer(async (req, res) => {
         // aur usi ID se Telegram invoice bhi mil jata tha
         id: 'OM' + crypto.randomBytes(6).toString('hex').toUpperCase(),
         name, contact, payment, note,
+        // Order customer account se juda rehta hai, saara record wahi dikhta hai
+        customerId: customerSession ? customerSession.customer.id : '',
+        customerEmail: customerSession ? customerSession.customer.email : '',
         items: orderItems, subtotal, promoCode, promoDiscount, total,
         status: 'Pending', paymentStatus: 'unpaid',
         createdAt: new Date().toISOString()
@@ -1121,7 +1946,18 @@ const server = http.createServer(async (req, res) => {
         '🧾 Naya Order — OTT MARKET',
         `${payment} — payment baki hai (Pending)`, order.createdAt),
         { orderId: order.id, contact: order.contact }).catch(() => {});
-      return sendJSON(res, 201, { order: { id: order.id, name, contact, payment, items: orderItems, subtotal, promoCode, promoDiscount, total } });
+      // UPI chuna ho aur scanner set ho to dynamic QR (amount bhara hua) bhejo.
+      // Page par naam/UPI ID plain text mein nahi dikhega, sirf QR + amount.
+      const upiInfo = payment === 'UPI' ? await upiPaymentInfo(order) : null;
+      return sendJSON(res, 201, {
+        order: {
+          id: order.id, name, contact, payment, items: orderItems,
+          subtotal, promoCode, promoDiscount, total,
+          customerEmail: order.customerEmail
+        },
+        payToken: orderPayToken(order),
+        upi: upiInfo
+      });
     }
 
     // ---------- Admin ----------
@@ -1421,6 +2257,25 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      // UPI bill ke Approve/Reject button ka decision (order bot se relay hokar).
+      // Double-approve block hai, pehle decide ho chuka ho to already:true milega.
+      if (p === '/api/admin/relay/payment-decide' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!['approved', 'rejected'].includes(body.decision)) {
+          return sendJSON(res, 400, { error: 'Wrong decision.' });
+        }
+        const orderId = cleanText(body.orderId, 40).toUpperCase();
+        const order = db.orders.find((x) => x.id.toUpperCase() === orderId);
+        if (!order) return sendJSON(res, 404, { ok: false, not_found: true, error: 'Order not found.' });
+        const result = decideUpiPayment(order, body.decision, 'telegram_button');
+        if (result.error) return sendJSON(res, 400, { ok: false, error: result.error });
+        return sendJSON(res, 200, {
+          ok: true, already: !!result.already, status: result.status,
+          orderId: order.id, amount: order.total,
+          customer: order.customerEmail || order.name
+        });
+      }
+
       // Promo codes (admin bot): list / banao-badlo / hatao
       if (p === '/api/admin/relay/promos' && req.method === 'GET') {
         return sendJSON(res, 200, { ok: true, promos: (db.promos || []).map(promoSummary) });
@@ -1535,6 +2390,86 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/admin/orders' && req.method === 'GET') {
         return sendJSON(res, 200, { orders: db.orders });
+      }
+      // Customer login + UPI scanner + Google/email plug-in settings.
+      // Keys encrypted save hoti hain, wapas sirf masked dikhti hain.
+      // Khali key field = purani key waise hi rahegi; clear flag = key hatao.
+      if (p === '/api/admin/settings' && req.method === 'GET') {
+        return sendJSON(res, 200, { settings: adminSettingsView() });
+      }
+      if (p === '/api/admin/settings' && req.method === 'POST') {
+        const body = await readBody(req);
+        const current = { ...defaultSettings(), ...(db.settings || {}) };
+        const upiId = cleanText(body.upiId, 80);
+        if (upiId && !/^[A-Za-z0-9._-]{2,}@[A-Za-z][A-Za-z0-9]{1,}$/.test(upiId)) {
+          return sendJSON(res, 400, { error: 'Please enter a correct UPI ID (like yourname@bank).' });
+        }
+        const emailFrom = cleanText(body.emailFrom, 120).toLowerCase();
+        if (emailFrom && !normalizeEmail(emailFrom)) {
+          return sendJSON(res, 400, { error: 'Please enter a correct sender email address.' });
+        }
+        const provider = cleanText(body.emailProvider, 20).toLowerCase();
+        if (provider && !['resend', 'brevo', 'sendgrid', 'smtp'].includes(provider)) {
+          return sendJSON(res, 400, { error: 'Please choose a correct email provider.' });
+        }
+        const next = {
+          ...current,
+          upiId,
+          upiPayeeName: cleanText(body.upiPayeeName, 60),
+          loginRequired: body.loginRequired === true,
+          googleClientId: cleanText(body.googleClientId, 200),
+          emailProvider: provider,
+          emailFrom,
+          emailFromName: cleanText(body.emailFromName, 60) || 'OTT MARKET',
+          smtpHost: cleanText(body.smtpHost, 120),
+          smtpPort: Math.min(65535, Math.max(1, parseInt(body.smtpPort, 10) || 587)),
+          smtpUser: cleanText(body.smtpUser, 120),
+          smtpSecure: body.smtpSecure === true
+        };
+        const secretField = (value, clearFlag, encKey) => {
+          if (clearFlag === true) next[encKey] = '';
+          else if (typeof value === 'string' && value.trim()) next[encKey] = encryptSecret(value.trim());
+        };
+        secretField(body.googleClientSecret, body.clearGoogleClientSecret, 'googleClientSecretEnc');
+        secretField(body.emailApiKey, body.clearEmailApiKey, 'emailApiKeyEnc');
+        secretField(body.smtpPass, body.clearSmtpPass, 'smtpPassEnc');
+        db.settings = next;
+        saveDB();
+        audit('admin_settings_saved', {
+          loginRequired: next.loginRequired,
+          googleReady: googleReady(), emailOtpReady: emailOtpReady(), upiReady: upiReady()
+        });
+        return sendJSON(res, 200, { ok: true, settings: adminSettingsView() });
+      }
+      // Customers aur unke orders ka record
+      if (p === '/api/admin/customers' && req.method === 'GET') {
+        const customers = (db.customers || []).map((c) => {
+          const orders = db.orders.filter((o) => o.customerId === c.id);
+          return {
+            ...customerSummary(c),
+            ordersCount: orders.length,
+            paidTotal: orders.filter(isPaidOrder).reduce((sum, o) => sum + (o.total || 0), 0),
+            lastOrderAt: orders.length ? orders[0].createdAt : null
+          };
+        }).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+        return sendJSON(res, 200, { customers });
+      }
+      // Fake/temp mail aur blocked attempts ka record
+      if (p === '/api/admin/security-log' && req.method === 'GET') {
+        return sendJSON(res, 200, { log: (db.securityLog || []).slice(0, 100) });
+      }
+      // Admin panel se UPI payment approve/reject (Telegram button jaisa hi)
+      const payDecideMatch = p.match(/^\/api\/admin\/orders\/([A-Za-z0-9-]+)\/payment-decide$/);
+      if (payDecideMatch && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!['approved', 'rejected'].includes(body.decision)) {
+          return sendJSON(res, 400, { error: 'Wrong decision.' });
+        }
+        const order = db.orders.find((x) => x.id === payDecideMatch[1]);
+        if (!order) return sendJSON(res, 404, { error: 'Order not found.' });
+        const result = decideUpiPayment(order, body.decision, 'admin_panel');
+        if (result.error) return sendJSON(res, 400, { error: result.error });
+        return sendJSON(res, 200, { ok: true, already: !!result.already, status: result.status, order });
       }
       if (p === '/api/admin/products' && req.method === 'POST') {
         const body = await readBody(req);

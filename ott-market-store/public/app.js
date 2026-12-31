@@ -10,7 +10,8 @@ for (const [id, qty] of Object.entries(cart)) {
 }
 let activeCategory = 'All';
 let productsLoaded = false; // true once products have loaded at least once
-let storeConfig = { telegramPaymentEnabled: false, telegramBotUsername: '', orderBotUsername: 'Ottmarketorderbot' };
+let storeConfig = { telegramPaymentEnabled: false, telegramBotUsername: '', orderBotUsername: 'Ottmarketorderbot', upiEnabled: false, loginRequired: false };
+let currentCustomer = null;
 // Order relay bot: server config (ORDER_BOT_USERNAME) se aata hai,
 // config load na ho to yahi default chalega.
 const DEFAULT_ORDER_BOT_USERNAME = 'Ottmarketorderbot';
@@ -82,6 +83,7 @@ async function loadStore() {
   if (storeConfig.telegramPaymentEnabled) {
     paymentSelect.innerHTML = '<option>Telegram Payment</option><option>UPI</option><option>Confirm on Telegram</option>';
   }
+  loadAccountState();
   pruneCart();
   renderBanner();
   renderHero();
@@ -572,6 +574,82 @@ function validatedContact() {
   return '+91' + digits;
 }
 
+// Account state: sign in ho to naam pehle se bhar do aur button badal do.
+// Login required ON ho aur sign in na ho to checkout par saaf note dikhao.
+async function loadAccountState() {
+  const note = document.getElementById('loginNote');
+  try {
+    const res = await fetch('/api/auth/me');
+    if (res.ok) {
+      const data = await res.json();
+      currentCustomer = data.customer;
+      document.getElementById('accountBtn').textContent = '👤 My Account';
+      const nameInput = document.getElementById('custName');
+      if (!nameInput.value && currentCustomer.name) nameInput.value = currentCustomer.name;
+      note.innerHTML = `✅ Signed in as <b>${esc(currentCustomer.email)}</b>. This order and payment record will be saved in your account.`;
+      note.classList.remove('hidden');
+      return;
+    }
+  } catch { /* guest mode */ }
+  currentCustomer = null;
+  if (storeConfig.loginRequired) {
+    note.innerHTML = '🔐 Please <a href="account.html">sign in with your Gmail</a> first. We will send an OTP to your Gmail, and after you verify it you can place your order.';
+    note.classList.remove('hidden');
+  } else {
+    note.innerHTML = '👤 <a href="account.html">Sign in with your Gmail</a> to save your orders and payment record in your account. Guest order is also available.';
+    note.classList.remove('hidden');
+  }
+}
+// UPI QR: page par naam/UPI ID plain text mein kabhi nahi, sirf QR + amount.
+// Right-click/drag-save roko (basic protection; screenshot puri tarah
+// roka nahi ja sakta, scan par UPI app mein payee naam dikhega hi).
+function upiQrHtml(orderId, payment, payToken) {
+  return `<div class="qr-box">
+    <h3>Pay ${money(payment.amount)} with UPI</h3>
+    ${payment.qr ? `<img class="qr-img" src="${esc(payment.qr)}" alt="UPI payment QR code" draggable="false">` : ''}
+    <p><b>Scan with any UPI app</b> (Google Pay, PhonePe, Paytm).</p>
+    <p class="pay-note">Amount is already filled in the QR. After payment, enter your UTR / transaction ID below. Verification may take some time.</p>
+    <a class="btn primary full" href="${esc(payment.upiLink)}">Pay with UPI App</a>
+    <form data-utr-form="${esc(orderId)}" data-pay-token="${esc(payToken || '')}">
+      <input placeholder="Enter UTR / transaction ID *" maxlength="30" required aria-label="UTR or transaction ID">
+      <button class="btn primary full" type="submit">Submit Payment Details</button>
+    </form>
+    <p class="msg utr-msg"></p>
+  </div>`;
+}
+function protectQr(root) {
+  root.querySelectorAll('.qr-img').forEach((img) => {
+    img.addEventListener('contextmenu', (e) => e.preventDefault());
+    img.addEventListener('dragstart', (e) => e.preventDefault());
+  });
+}
+document.getElementById('orderResult').addEventListener('submit', async (e) => {
+  const form = e.target.closest('form[data-utr-form]');
+  if (!form) return;
+  e.preventDefault();
+  const msg = form.parentElement.querySelector('.utr-msg');
+  const btn = form.querySelector('button');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(form.dataset.utrForm)}/utr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        utr: form.querySelector('input').value.trim(),
+        payToken: form.dataset.payToken || ''
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not submit. Please try again.');
+    msg.textContent = '✅ ' + data.message;
+  } catch (err) {
+    msg.textContent = '❌ ' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 document.getElementById('checkoutForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const items = Object.entries(cart).map(([id, qty]) => ({ id, qty }));
@@ -612,7 +690,13 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
       })
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Order failed. Please try again.');
+    if (!res.ok) {
+      if (data.loginRequired) {
+        result.innerHTML = `<p class="empty">🔐 ${esc(data.error)}<br><a class="btn primary full pay-link" href="account.html">Sign In with Gmail</a></p>`;
+        return;
+      }
+      throw new Error(data.error || 'Order failed. Please try again.');
+    }
     const o = data.order;
     const lines = o.items.map((i) => `• ${i.name} (${i.plan}) x${i.qty} — ${money(i.price * i.qty)}`).join('\n');
     const promoLine = o.promoCode && o.promoDiscount > 0
@@ -632,10 +716,11 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
       <p>Order ID: <b>${esc(o.id)}</b> · Total: <b>${money(o.total)}</b></p>
       ${o.promoCode && o.promoDiscount > 0 ? `<p>🎟️ Promo <b>${esc(o.promoCode)}</b> applied — you saved <b>${money(o.promoDiscount)}</b> (Subtotal ${money(o.subtotal)}).</p>` : ''}
       <p>Contact: <b>${esc(o.contact)}</b></p>
-      ${payButton}
+      ${data.upi ? upiQrHtml(o.id, data.upi, data.payToken) : payButton}
       ${confirmButton}
       <button type="button" class="btn ghost full" id="copyOrder">📋 Copy Order</button>
     </div>`;
+    protectQr(result);
     document.getElementById('copyOrder').addEventListener('click', async (event) => {
       try {
         if (navigator.clipboard && window.isSecureContext) {

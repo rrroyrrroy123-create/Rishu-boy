@@ -117,3 +117,15 @@ Admin panel: http://localhost:3000/admin.html (local default password: `admin123
 
 Website live hone ke baad `/admin.html` par login karke product ki price, naam, plan sab badal sakte ho.
 Shuru mein diye gaye product aur price sirf **sample** hain — live karne se pehle apni asli price list dal lena.
+
+## Customer account + UPI scanner payment
+
+- **My Account** (`/account.html`) — customer Gmail se sign in karta hai. Google connect ho ya email dale, **Gmail par gaya 6-digit OTP verify hue bina login nahi milta** (pakka rule). OTP 5 minute mein expire, 5 galat try par band, hashed store, rate limit.
+- **Fake/temp mail block** — sirf asli `@gmail.com` / `@googlemail.com` chalega, disposable/temp domains blocklist mein hain, Google login mein verified email hi accept hota hai, ek Gmail = ek account (dots/+tag wala roop bhi wahi account), honeypot + timing bot check. Blocked attempts admin panel ke **Blocked / Fake Login Attempts** hisse mein dikhte hain.
+- **Account dashboard** — profile, mere orders, payment record/history, order status. Checkout account se juda rehta hai, admin panel mein **Customers** list mein har customer ke orders aur paid total dikhta hai.
+- **Customer login required toggle** — admin panel settings mein hai, **default OFF** (guest checkout chalta rahega). Google + email OTP setup poora hone par hi ON karna, phir bina Gmail OTP login ke checkout band ho jayega.
+- **UPI scanner payment** — checkout par dynamic QR (amount pehle se bhara) + "Pay with UPI App" button. Website par naam/UPI ID plain text mein nahi dikhta, sirf QR + amount + "Scan with any UPI app". QR par right-click/drag-save roka gaya hai (basic protection; screenshot puri tarah roka nahi ja sakta, aur scan karne par customer ke UPI app mein payee naam dikhega hi — ye UPI ka rule hai).
+- **UTR verification** — customer pay karke UTR/transaction ID submit karta hai, duplicate UTR block hai. Bill Approve/Reject button ke saath order bot se Roy ke DM mein jata hai; approve par order **PAID** aur customer account record update, double-approve block. Scanner payment auto-verify nahi hota, isliye manual approve hi sahi rasta hai.
+- **Plug-in setup (admin panel)** — UPI ID/payee naam, Google Client ID/secret, email provider (Resend/Brevo/SendGrid API key ya SMTP) sab admin panel ke **Customer Login & UPI Payment Settings** se set hote hain. Keys server par encrypted save hoti hain, wapas sirf masked (••••1234) dikhti hain, chat/browser mein plain kabhi nahi aati.
+- **Data limitation** — Render free par `data/db.json` redeploy/restart par reset ho sakta hai (products/orders/customers/settings sab isi file mein hain). Isiliye settings ke env fallback bhi hain (`UPI_ID`, `UPI_PAYEE_NAME`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `EMAIL_PROVIDER`, `EMAIL_API_KEY`, `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`): Render env mein ye set kar do to redeploy ke baad bhi setup wapas aa jayega. Customer session server memory mein hai, restart par customer ko dobara OTP login karna padega.
+- Local test: `node test-account-payment.js` (mock email provider, asal email/Telegram call nahi hota).

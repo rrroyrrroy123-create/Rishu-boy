@@ -6,8 +6,8 @@
 <meta name="robots" content="noindex, nofollow">
 <title>OTT MARKET — Admin Panel</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=4">
-<link rel="stylesheet" href="admin.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="admin.css?v=5">
 </head>
 <body>
 <div class="wrap">
@@ -88,12 +88,68 @@
     </div>
 
     <div class="box">
+      <h2>👤 Customer Login &amp; UPI Payment Settings</h2>
+      <p class="page-sub" id="settingsStatus">Loading settings...</p>
+      <form id="settingsForm">
+        <h3>UPI Scanner Payment</h3>
+        <p class="page-sub">Customers will see only a QR code with the amount filled. Your name and UPI ID will not show as plain text on the website. When a customer scans the QR, their UPI app will show the payee name — this is a UPI rule and cannot be hidden.</p>
+        <input id="setUpiId" placeholder="Your UPI ID (like yourname@bank)" maxlength="80" aria-label="UPI ID">
+        <input id="setUpiName" placeholder="Payee name (shown in the customer's UPI app)" maxlength="60" aria-label="Payee name">
+        <h3>Customer Login Required</h3>
+        <p class="page-sub">Keep this OFF until Google and email OTP setup is complete, so guest orders keep coming. Turn it ON only after setup is complete — then customers must sign in with Gmail OTP before checkout.</p>
+        <select id="setLoginRequired" aria-label="Customer login required">
+          <option value="0">OFF — Guest checkout allowed (recommended until setup is complete)</option>
+          <option value="1">ON — Gmail OTP sign-in required before checkout</option>
+        </select>
+        <h3>Google Sign-In (plug-in)</h3>
+        <p class="page-sub">Paste your Google Client ID and Client Secret here to turn on the Google button. In Google Cloud Console, add this redirect URI: <b id="googleRedirectUri"></b>. Even after Google connect, the customer must verify the OTP sent to their Gmail.</p>
+        <input id="setGoogleClientId" placeholder="Google Client ID" maxlength="200" aria-label="Google Client ID">
+        <input id="setGoogleClientSecret" type="password" placeholder="Google Client Secret (leave empty to keep the saved one)" maxlength="200" autocomplete="new-password" aria-label="Google Client Secret">
+        <h3>Email OTP (plug-in)</h3>
+        <p class="page-sub">Choose your email provider and paste its API key here to start sending OTP emails. Keys are saved safely on the server and are never shown again. Only real Gmail addresses can sign in — temporary email is blocked.</p>
+        <select id="setEmailProvider" aria-label="Email provider">
+          <option value="">Not set up yet</option>
+          <option value="resend">Resend (API key)</option>
+          <option value="brevo">Brevo (API key)</option>
+          <option value="sendgrid">SendGrid (API key)</option>
+          <option value="smtp">SMTP (your own mail server)</option>
+        </select>
+        <input id="setEmailApiKey" type="password" placeholder="Email provider API key (leave empty to keep the saved one)" maxlength="300" autocomplete="new-password" aria-label="Email API key">
+        <input id="setEmailFrom" placeholder="Sender email (like otp@yourdomain.com)" maxlength="120" aria-label="Sender email">
+        <input id="setEmailFromName" placeholder="Sender name (like OTT MARKET)" maxlength="60" aria-label="Sender name">
+        <input id="setSmtpHost" placeholder="SMTP host (only for SMTP, like smtp.gmail.com)" maxlength="120" aria-label="SMTP host">
+        <input id="setSmtpPort" type="number" min="1" max="65535" placeholder="SMTP port (587 or 465)" aria-label="SMTP port">
+        <input id="setSmtpUser" placeholder="SMTP username (only for SMTP)" maxlength="120" aria-label="SMTP username">
+        <input id="setSmtpPass" type="password" placeholder="SMTP password (leave empty to keep the saved one)" maxlength="300" autocomplete="new-password" aria-label="SMTP password">
+        <select id="setSmtpSecure" aria-label="SMTP secure">
+          <option value="0">SMTP: STARTTLS (port 587)</option>
+          <option value="1">SMTP: SSL/TLS (port 465)</option>
+        </select>
+        <button class="btn primary" type="submit" id="settingsSaveBtn">Save Settings</button>
+      </form>
+      <p id="settingsMsg" class="msg"></p>
+    </div>
+
+    <div class="box">
+      <h2>👥 Customers</h2>
+      <button class="small-btn refresh" id="refreshCustomers" type="button">🔄 Refresh</button>
+      <div id="customerList"></div>
+    </div>
+
+    <div class="box">
+      <h2>🛡️ Blocked / Fake Login Attempts</h2>
+      <p class="page-sub">Temporary email, non-Gmail and other blocked sign-in attempts are recorded here.</p>
+      <button class="small-btn refresh" id="refreshSecurity" type="button">🔄 Refresh</button>
+      <div id="securityList"></div>
+    </div>
+
+    <div class="box">
       <h2>🧾 Orders</h2>
       <button class="small-btn refresh" id="refreshOrders" type="button">🔄 Refresh</button>
       <div id="orderList"></div>
     </div>
   </div>
 </div>
-<script src="admin.js?v=4"></script>
+<script src="admin.js?v=5"></script>
 </body>
 </html>

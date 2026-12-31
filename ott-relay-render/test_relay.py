@@ -587,5 +587,47 @@ check("osint topup button: server down ho to button bache, dobara dabao",
 os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
 relay._osint_topup_hits = []
 
+# ---- OTT MARKET UPI bill Approve/Reject button ----
+_store_decides = []
+_store_edits = []
+def _fake_store_decide(order_id, decision):
+    _store_decides.append((order_id, decision))
+    return {"ok": True, "status": decision, "amount": 135,
+            "customer": "buyer@gmail.com"}
+ok = relay.handle_store_pay_callback(
+    _callback(relay.ROY_CHAT_ID, relay.ROY_CHAT_ID,
+              "store_pay:approved:OMABC123DEF456"),
+    decide_fn=_fake_store_decide,
+    answer_fn=lambda cid, t: None,
+    edit_fn=lambda mid, t: _store_edits.append(t))
+check("store pay button: Roy approve -> decision gaya, bill PAID note",
+      ok is True and _store_decides == [("OMABC123DEF456", "approved")]
+      and _store_edits and "PAID" in _store_edits[0])
+ok = relay.handle_store_pay_callback(
+    _callback(999, 999, "store_pay:approved:OMABC123DEF456"),
+    decide_fn=_fake_store_decide,
+    answer_fn=lambda cid, t: None,
+    edit_fn=lambda mid, t: _store_edits.append(t))
+check("store pay button: ajnabi ka button ignore",
+      ok is True and len(_store_decides) == 1)
+ok = relay.handle_store_pay_callback(
+    _callback(relay.ROY_CHAT_ID, relay.ROY_CHAT_ID,
+              "osint_topup:approved:abc123def456"),
+    decide_fn=_fake_store_decide,
+    answer_fn=lambda cid, t: None,
+    edit_fn=lambda mid, t: _store_edits.append(t))
+check("store pay button: OSINT callback hamara nahi (False)",
+      ok is False)
+ok = relay.handle_store_pay_callback(
+    _callback(relay.ROY_CHAT_ID, relay.ROY_CHAT_ID,
+              "store_pay:approved:OMABC123DEF456"),
+    decide_fn=lambda oid, d: {"ok": True, "status": "approved",
+                              "already": True, "amount": 135,
+                              "customer": "buyer@gmail.com"},
+    answer_fn=lambda cid, t: None,
+    edit_fn=lambda mid, t: _store_edits.append(t))
+check("store pay button: double approve par pehle-hi note",
+      ok is True and "pehle hi" in _store_edits[-1])
+
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

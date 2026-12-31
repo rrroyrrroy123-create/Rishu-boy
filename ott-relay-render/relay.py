@@ -110,6 +110,9 @@ ADMIN_DELETE_CONFIRM_TTL = 120
 ADMIN_CATEGORIES = ("OTT", "Music", "Software", "Other")
 
 START_ORDER_RE = re.compile(r"^/start(?:@\w+)?\s+order_([A-Za-z0-9_-]{4,32})\s*$")
+# OTT MARKET UPI bill ke Approve/Reject button ka callback
+_STORE_PAY_CALLBACK_RE = re.compile(
+    r"^store_pay:(approved|rejected):([A-Za-z0-9_-]{4,32})$")
 USERNAME_RE = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 
 _rate_hits = {}   # chat_id -> [timestamps] (sirf memory mein, spam rokne ke liye)
@@ -493,6 +496,26 @@ def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
             # Roy dabayega to uska WhatsApp khulega, message likha milega.
             buttons = None
             _oid, _contact = parse_bill_meta(item)
+            # UPI payment bill ke Approve/Reject button server bhejta hai.
+            # Sirf apne jaane-pehchane callback wale button hi lagao, taaki
+            # queue mein kuch aur aa jaye to woh Roy ke DM mein na jaye.
+            _rows = []
+            for _row in item.get("buttons") or []:
+                if not isinstance(_row, list):
+                    continue
+                _clean_row = []
+                for _btn in _row:
+                    if not isinstance(_btn, dict):
+                        continue
+                    _cb = str(_btn.get("callback_data") or "")
+                    if _STORE_PAY_CALLBACK_RE.match(_cb):
+                        _clean_row.append({
+                            "text": str(_btn.get("text") or "")[:40],
+                            "callback_data": _cb})
+                if _clean_row:
+                    _rows.append(_clean_row)
+            if _rows:
+                buttons = _rows
             _digits = "".join(ch for ch in str(_contact or "") if ch.isdigit())
             if len(_digits) == 10:
                 _digits = "91" + _digits
@@ -501,8 +524,9 @@ def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
                 _msg = _up.quote(
                     "Namaste! OTT MARKET se aapke order %s ke baare mein baat karni thi."
                     % (_oid or ""))
-                buttons = [[{"text": "💬 WhatsApp par Customer ko Message Karo",
-                             "url": "https://wa.me/%s?text=%s" % (_digits, _msg)}]]
+                _wa_row = [{"text": "💬 WhatsApp par Customer ko Message Karo",
+                            "url": "https://wa.me/%s?text=%s" % (_digits, _msg)}]
+                buttons = (buttons or []) + [_wa_row]
             result = None
             last_err = None
             for attempt in range(3):
@@ -1454,12 +1478,13 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll
         if not isinstance(update_id, int) or update_id < offset:
             continue
         if update.get("callback_query"):
-            # OSINT top-up Approve/Reject button: website call slow ho
-            # sakti hai, isliye state lock ke bahar (state badalta nahi)
+            # Approve/Reject button (OSINT top-up ya OTT MARKET UPI bill):
+            # website call slow ho sakti hai, isliye state lock ke bahar
             try:
-                handle_osint_topup_callback(update)
+                if not handle_store_pay_callback(update):
+                    handle_osint_topup_callback(update)
             except Exception as err:
-                print("osint topup callback error id=%s err=%s"
+                print("callback error id=%s err=%s"
                       % (update_id, type(err).__name__), flush=True)
             offset = update_id + 1
             with _state_lock:
@@ -1664,6 +1689,92 @@ def handle_osint_backup_latest(header_secret, fetch_fn=None, now=None):
     print("osint backup latest served bytes=%d" % len(content), flush=True)
     return 200, {"ok": True, "filename": filename,
                  "content_b64": base64.b64encode(content).decode()}
+
+
+# ---------- OTT MARKET UPI payment bill Approve/Reject (order bot) ----------
+# Customer website par UPI scanner se pay karke UTR submit kare to store
+# bill Approve/Reject button ke saath bhejta hai. Button dabne par decision
+# relay secret se store ko wapas jata hai; store pending check ke saath ek
+# hi baar PAID mark karta hai, double-approve nahi hota.
+def store_pay_decide(order_id, decision):
+    return admin_api(relay_secret(), "POST",
+                     "/api/admin/relay/payment-decide",
+                     {"orderId": order_id, "decision": decision})
+
+
+def handle_store_pay_callback(update, decide_fn=None, answer_fn=None,
+                              edit_fn=None):
+    """UPI bill button handler. Sirf Roy (private chat) ka button chalta
+    hai. Callback hamara na ho to False, taaki OSINT handler try ho sake."""
+    callback = update.get("callback_query") or {}
+    match = _STORE_PAY_CALLBACK_RE.match(str(callback.get("data") or ""))
+    if not match:
+        return False
+    message = callback.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id")
+    from_id = (callback.get("from") or {}).get("id")
+    if chat_id != ROY_CHAT_ID or from_id != ROY_CHAT_ID:
+        return True  # hamara callback hai, lekin ajnabi ka hai — chup raho
+    decision, order_id = match.group(1), match.group(2)
+    callback_id = callback.get("id")
+    message_id = message.get("message_id")
+
+    def answer(text):
+        if not callback_id:
+            return
+        try:
+            (answer_fn or (lambda cid, t: telegram_call(
+                ORDER_BOT, "answerCallbackQuery",
+                {"callback_query_id": cid, "text": t})))(callback_id, text)
+        except Exception:
+            pass
+
+    try:
+        result = (decide_fn or store_pay_decide)(order_id, decision)
+    except AdminApiError as err:
+        # Order na mile ya payment pending na ho to saaf batao, button hatao
+        answer(str(err)[:120] or "Server ne mana kiya")
+        note = "⚠️ %s" % (str(err)[:160] or "Payment decide nahi hua.")
+        result = None
+    except Exception as err:
+        print("store pay decide failed err=%s" % type(err).__name__,
+              flush=True)
+        answer("Server se baat nahi hui, dobara dabao")
+        return True  # button rehte hain, Roy dobara daba sakta hai
+    if result is not None:
+        if result.get("already"):
+            note = ("ℹ️ Ye payment pehle hi %s ho chuka hai — dobara kuch "
+                    "nahi badla." % ("approve" if result.get("status") == "approved" else "reject"))
+            answer("Pehle hi decide ho chuka hai")
+        elif result.get("status") == "approved":
+            note = ("✅ Approved — order %s PAID mark ho gaya (₹%s, %s). "
+                    "Customer ke account mein record update ho gaya, ab "
+                    "delivery karo." % (order_id, result.get("amount", ""),
+                                        result.get("customer", "")))
+            answer("Approved, order PAID ho gaya")
+        else:
+            note = ("❌ Rejected — order %s ka payment reject kar diya. "
+                    "Customer ko sahi UTR ke saath dobara submit karna hoga."
+                    % order_id)
+            answer("Rejected")
+    if message_id:
+        new_text = ((message.get("text") or "🧾 UPI Payment Bill — OTT MARKET")
+                    + "\n━━━━━━━━━━━━━━\n" + note)
+        try:
+            (edit_fn or (lambda mid, t: telegram_call(
+                ORDER_BOT, "editMessageText",
+                {"chat_id": ROY_CHAT_ID, "message_id": mid, "text": t,
+                 "reply_markup": {"inline_keyboard": []}})))(message_id, new_text)
+        except Exception as err:
+            print("store pay bill edit failed err=%s" % type(err).__name__,
+                  flush=True)
+            try:
+                send_telegram(ORDER_BOT, note, reply_to=message_id)
+            except Exception:
+                pass
+    print("store pay decided order=%s status=%s" % (order_id, decision),
+          flush=True)
+    return True
 
 
 # ---------- Rishu OSINT wallet top-up bill (order bot) ----------

@@ -15,6 +15,9 @@ function showPanel() {
   document.getElementById('panel').classList.remove('hidden');
   loadProducts();
   loadPromos();
+  loadSettings();
+  loadCustomers();
+  loadSecurityLog();
   loadOrders();
 }
 // Session khatm ho gaya ho to chup-chaap fail hone ki jagah login par wapas bhejo
@@ -248,10 +251,16 @@ async function loadOrders() {
   listEl.innerHTML = (data.orders || []).map((o) => `
     <div class="row">
       <span>
-        <b>${esc(o.id)}</b> · ${esc(o.name)} · ${contactHtml(o.contact)}
-        ${o.paymentStatus === 'paid' ? '<span class="paid">· PAID ✅</span>' : ''}<br>
+        <b>${esc(o.id)}</b> · ${esc(o.name)} · ${contactHtml(o.contact)}${o.customerEmail ? ` · ${esc(o.customerEmail)}` : ''}
+        ${o.paymentStatus === 'paid' ? '<span class="paid">· PAID ✅</span>' : ''}
+        ${o.paymentStatus === 'verification_pending' ? '<span class="pending-pay">· UPI payment checking…</span>' : ''}
+        ${o.paymentStatus === 'rejected' ? '<span class="danger">· Payment rejected</span>' : ''}<br>
         <small>${(o.items || []).map((i) => `${esc(i.name)} x${esc(i.qty)}`).join(', ')} · <b>₹${esc(o.total)}</b>${o.promoCode && o.promoDiscount > 0 ? ` · 🎟️ ${esc(o.promoCode)} −₹${esc(o.promoDiscount)} (Subtotal ₹${esc(o.subtotal || o.total + o.promoDiscount)})` : ''} · ${esc(o.payment)} · ${esc(new Date(o.createdAt).toLocaleString('en-IN'))}</small>
+        ${o.utr ? `<br><small>UTR: <b>${esc(o.utr)}</b></small>` : ''}
         ${o.note ? `<br><small>Note: ${esc(o.note)}</small>` : ''}
+        ${o.paymentStatus === 'verification_pending' ? `<br>
+          <button type="button" class="small-btn" data-pay-approve="${esc(o.id)}">✅ Approve Payment</button>
+          <button type="button" class="small-btn danger" data-pay-reject="${esc(o.id)}">❌ Reject Payment</button>` : ''}
       </span>
       <select data-order-status="${esc(o.id)}" aria-label="Order status">
         ${['Pending', 'Paid', 'Confirmed', 'Delivered', 'Cancelled'].map((s) =>
@@ -389,6 +398,148 @@ document.getElementById('promoForm').addEventListener('submit', async (e) => {
   } finally {
     btn.disabled = false;
   }
+});
+
+// ---------- Customer login & UPI payment settings ----------
+async function loadSettings() {
+  const statusEl = document.getElementById('settingsStatus');
+  document.getElementById('googleRedirectUri').textContent =
+    location.origin + '/api/auth/google/callback';
+  try {
+    const res = await fetch('/api/admin/settings', { headers: adminHeaders() });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    if (!res.ok) throw new Error('load fail');
+    const { settings: s } = await res.json();
+    document.getElementById('setUpiId').value = s.upiId || '';
+    document.getElementById('setUpiName').value = s.upiPayeeName || '';
+    document.getElementById('setLoginRequired').value = s.loginRequired ? '1' : '0';
+    document.getElementById('setGoogleClientId').value = s.googleClientId || '';
+    document.getElementById('setGoogleClientSecret').placeholder = s.googleClientSecretMasked
+      ? `Saved (${s.googleClientSecretMasked}) — leave empty to keep it`
+      : 'Google Client Secret';
+    document.getElementById('setEmailProvider').value = s.emailProvider || '';
+    document.getElementById('setEmailApiKey').placeholder = s.emailApiKeyMasked
+      ? `Saved (${s.emailApiKeyMasked}) — leave empty to keep it`
+      : 'Email provider API key';
+    document.getElementById('setEmailFrom').value = s.emailFrom || '';
+    document.getElementById('setEmailFromName').value = s.emailFromName || '';
+    document.getElementById('setSmtpHost').value = s.smtpHost || '';
+    document.getElementById('setSmtpPort').value = s.smtpPort || 587;
+    document.getElementById('setSmtpUser').value = s.smtpUser || '';
+    document.getElementById('setSmtpPass').placeholder = s.smtpPassMasked
+      ? `Saved (${s.smtpPassMasked}) — leave empty to keep it`
+      : 'SMTP password (only for SMTP)';
+    document.getElementById('setSmtpSecure').value = s.smtpSecure ? '1' : '0';
+    statusEl.innerHTML =
+      `UPI scanner: <b>${s.upiReady ? 'Ready ✅' : 'Not set'}</b> · ` +
+      `Google sign-in: <b>${s.googleReady ? 'Ready ✅' : 'Being set up'}</b> · ` +
+      `Email OTP: <b>${s.emailOtpReady ? 'Ready ✅' : 'Being set up'}</b> · ` +
+      `Customer login required: <b>${s.loginRequired ? 'ON' : 'OFF (guest checkout allowed)'}</b>`;
+  } catch {
+    statusEl.textContent = 'Could not load settings. Please refresh the page.';
+  }
+}
+document.getElementById('settingsForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('settingsSaveBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const body = {
+    upiId: document.getElementById('setUpiId').value.trim(),
+    upiPayeeName: document.getElementById('setUpiName').value.trim(),
+    loginRequired: document.getElementById('setLoginRequired').value === '1',
+    googleClientId: document.getElementById('setGoogleClientId').value.trim(),
+    googleClientSecret: document.getElementById('setGoogleClientSecret').value.trim(),
+    emailProvider: document.getElementById('setEmailProvider').value,
+    emailApiKey: document.getElementById('setEmailApiKey').value.trim(),
+    emailFrom: document.getElementById('setEmailFrom').value.trim(),
+    emailFromName: document.getElementById('setEmailFromName').value.trim(),
+    smtpHost: document.getElementById('setSmtpHost').value.trim(),
+    smtpPort: Number(document.getElementById('setSmtpPort').value) || 587,
+    smtpUser: document.getElementById('setSmtpUser').value.trim(),
+    smtpPass: document.getElementById('setSmtpPass').value,
+    smtpSecure: document.getElementById('setSmtpSecure').value === '1'
+  };
+  try {
+    const res = await fetch('/api/admin/settings', {
+      method: 'POST', headers: adminHeaders(), body: JSON.stringify(body)
+    });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Save failed.');
+    // Secret fields khali kar do, page par kabhi na rahein
+    document.getElementById('setGoogleClientSecret').value = '';
+    document.getElementById('setEmailApiKey').value = '';
+    document.getElementById('setSmtpPass').value = '';
+    document.getElementById('settingsMsg').textContent = '✅ Settings saved.';
+    loadSettings();
+  } catch (err) {
+    document.getElementById('settingsMsg').textContent = '❌ ' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function loadCustomers() {
+  const listEl = document.getElementById('customerList');
+  try {
+    const res = await fetch('/api/admin/customers', { headers: adminHeaders() });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    if (!res.ok) throw new Error('load fail');
+    const data = await res.json();
+    listEl.innerHTML = (data.customers || []).map((c) => `
+      <div class="row">
+        <span><b>${esc(c.name)}</b> · ${esc(c.email)}${c.googleLinked ? ' · Google connected' : ''}<br>
+        <small>${c.contact ? esc(c.contact) + ' · ' : ''}Orders: ${esc(c.ordersCount)} · Paid total: <b>₹${esc(c.paidTotal)}</b>${c.lastOrderAt ? ` · Last order: ${esc(new Date(c.lastOrderAt).toLocaleString('en-IN'))}` : ''}</small></span>
+      </div>`).join('') || '<p>No customers yet. Customers will show here after they sign in with Gmail OTP.</p>';
+  } catch {
+    listEl.innerHTML = '<p class="danger">Could not load customers. Please tap Refresh.</p>';
+  }
+}
+document.getElementById('refreshCustomers').addEventListener('click', loadCustomers);
+
+async function loadSecurityLog() {
+  const listEl = document.getElementById('securityList');
+  try {
+    const res = await fetch('/api/admin/security-log', { headers: adminHeaders() });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    if (!res.ok) throw new Error('load fail');
+    const data = await res.json();
+    listEl.innerHTML = (data.log || []).map((entry) => `
+      <div class="row">
+        <span><b>${esc(entry.event)}</b> · ${esc(entry.email || '-')} · ${esc(entry.ip || '-')}<br>
+        <small>${esc(entry.detail || '')} · ${esc(new Date(entry.time).toLocaleString('en-IN'))}</small></span>
+      </div>`).join('') || '<p>No blocked attempts yet.</p>';
+  } catch {
+    listEl.innerHTML = '<p class="danger">Could not load the record. Please tap Refresh.</p>';
+  }
+}
+document.getElementById('refreshSecurity').addEventListener('click', loadSecurityLog);
+
+// UPI payment approve/reject admin panel se (Telegram button jaisa hi)
+document.getElementById('orderList').addEventListener('click', async (e) => {
+  const approveBtn = e.target.closest('button[data-pay-approve]');
+  const rejectBtn = e.target.closest('button[data-pay-reject]');
+  const btn = approveBtn || rejectBtn;
+  if (!btn) return;
+  const orderId = approveBtn ? approveBtn.dataset.payApprove : rejectBtn.dataset.payReject;
+  const decision = approveBtn ? 'approved' : 'rejected';
+  if (!confirm(`${decision === 'approved' ? 'Approve' : 'Reject'} UPI payment for order ${orderId}? Please check the UTR in your UPI app first.`)) return;
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/payment-decide`, {
+      method: 'POST', headers: adminHeaders(), body: JSON.stringify({ decision })
+    });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) alert('❌ ' + (data.error || 'Could not update the payment.'));
+    else alert(data.already ? 'This payment was already decided.' :
+      decision === 'approved' ? '✅ Payment approved. Order is now PAID.' : '❌ Payment rejected.');
+  } catch {
+    alert('❌ Could not update the payment. Please check your internet and try again.');
+  }
+  loadOrders();
+  loadCustomers();
 });
 
 checkSession();
