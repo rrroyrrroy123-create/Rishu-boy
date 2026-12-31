@@ -1,0 +1,1 @@
+# koi external dependency nahi, sirf Python stdlib
