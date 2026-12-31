@@ -70,7 +70,8 @@ _BOT_USERNAME = {OTP_BOT: "@panalrishubot", ORDER_BOT: "@Ottmarketorderbot"}
 # my_chat_member/channel_post: Roy ke private storage channel ki ID pata
 # karne ke liye (bot admin bane ya channel mein post aaye to log mein
 # channel ID/naam/status dikhe). Message ka text kabhi log nahi hota.
-ADMIN_ALLOWED_UPDATES = ["message", "my_chat_member", "channel_post"]
+ADMIN_ALLOWED_UPDATES = ["message", "callback_query",
+                         "my_chat_member", "channel_post"]
 ORDER_ALLOWED_UPDATES = ["message", "callback_query",
                          "my_chat_member", "channel_post"]
 _MEMBER_RIGHTS = ("can_post_messages", "can_edit_messages",
@@ -338,7 +339,7 @@ def empty_state():
     return {"version": 1, "offset": None, "admin_offset": None, "bills": {},
             "forwards": {}, "orders": {}, "customers": {}, "pending_links": {},
             "sent_notifications": {}, "sent_otps": {},
-            "sent_osint_topups": {}}
+            "sent_osint_topups": {}, "admin_confirm": {}}
 
 
 def load_state(path=BILL_MAP_FILE):
@@ -499,6 +500,144 @@ def parse_bill_meta(item):
     return order_id, contact, telegram_id
 
 
+
+# ---------- Admin login confirm button (Haan, main hu / Main nahi hu) ----------
+# OTP message ke saath do button jate hain. Callback mein sirf chhota
+# random token hota hai; asal challenge id relay state mein rehti hai.
+# Button dabne par decision secret ke saath website ko jata hai — login
+# tabhi pura hota hai jab sahi OTP AUR "Haan, main hu" dono ho jayein.
+# "Main nahi hu" dabte hi website challenge khatam kar deti hai (OTP
+# bekar). Button na dabaye to OTP 5 minute mein expire, login nahi.
+_ADMIN_CONFIRM_RE = re.compile(r"^adm:(y|n):([A-Za-z0-9_-]{8,32})$")
+_ADMIN_CONFIRM_LABEL = {"store": "OTT MARKET", "osint": "Rishu OSINT"}
+
+
+def _admin_confirm_buttons(state, platform, challenge_id):
+    """Token bana kar state mein rakho, inline button rows wapas do.
+    Caller state save karega. Purane/expire token saaf ho jate hain."""
+    now = time.time()
+    bucket = state.setdefault("admin_confirm", {})
+    for tok in [t for t, v in bucket.items()
+                if not isinstance(v, dict) or v.get("exp", 0) < now]:
+        bucket.pop(tok, None)
+    # Ek platform ka sirf sabse naya login confirm ho sakta hai
+    for tok in [t for t, v in bucket.items() if v.get("platform") == platform]:
+        bucket.pop(tok, None)
+    token = secrets.token_urlsafe(12)
+    bucket[token] = {"platform": platform, "cid": challenge_id,
+                     "exp": now + 300}
+    return [[{"text": "✅ Haan, main hu", "callback_data": "adm:y:" + token},
+             {"text": "❌ Main nahi hu", "callback_data": "adm:n:" + token}]]
+
+
+def admin_confirm_decide(platform, challenge_id, decision):
+    """Decision website ko secret ke saath bhejo, parsed JSON lo."""
+    if platform == "store":
+        return admin_api(relay_secret(), "POST", "/api/admin/otp/decide",
+                         {"challengeId": challenge_id, "decision": decision})
+    req = urllib.request.Request(
+        osint_url() + "/relay/admin-otp-decide",
+        data=json.dumps({"cid": challenge_id, "decision": decision}).encode(),
+        headers={"Content-Type": "application/json",
+                 "x-osint-otp-secret": osint_otp_secret()},
+        method="POST")
+    with urllib.request.urlopen(req, timeout=65) as resp:
+        return json.loads(resp.read().decode())
+
+
+def handle_admin_confirm_callback(update, state, save_path=BILL_MAP_FILE,
+                                  decide_fn=None, answer_fn=None,
+                                  edit_fn=None, send_fn=None):
+    """Admin OTP button handler. Sirf Roy ke private DM mein chalta hai;
+    koi aur dabaye to kuch nahi hota. Hamara callback na ho to False."""
+    callback = update.get("callback_query") or {}
+    match = _ADMIN_CONFIRM_RE.match(str(callback.get("data") or ""))
+    if not match:
+        return False
+    message = callback.get("message") or {}
+    chat = message.get("chat") or {}
+    if (chat.get("id") != ROY_CHAT_ID
+            or (callback.get("from") or {}).get("id") != ROY_CHAT_ID
+            or chat.get("type") not in (None, "private")):
+        return True  # ajnabi: chup raho, kuch mat karo
+    decision = "approved" if match.group(1) == "y" else "rejected"
+    token = match.group(2)
+    with _state_lock:
+        entry = (state.get("admin_confirm") or {}).get(token)
+    callback_id = callback.get("id")
+    message_id = message.get("message_id")
+
+    def answer(text):
+        if not callback_id:
+            return
+        try:
+            (answer_fn or (lambda cid, t: telegram_call(
+                OTP_BOT, "answerCallbackQuery",
+                {"callback_query_id": cid, "text": t})))(callback_id, text)
+        except Exception:
+            pass
+
+    if not entry or entry.get("exp", 0) < time.time():
+        answer("Ye login koshish expire ho gayi hai")
+        return True
+    platform = entry.get("platform")
+    label = _ADMIN_CONFIRM_LABEL.get(platform, "Admin")
+    try:
+        result = (decide_fn or admin_confirm_decide)(
+            platform, entry.get("cid", ""), decision)
+    except Exception as err:
+        # Website se baat nahi hui: button rehne do, Roy dobara daba sake.
+        # Reject fail ho to bhi login nahi hoga kyunki Haan nahi mila.
+        print("admin confirm decide failed err=%s" % type(err).__name__,
+              flush=True)
+        answer("Server se baat nahi hui, dobara dabao")
+        return True
+    with _state_lock:
+        (state.get("admin_confirm") or {}).pop(token, None)
+        try:
+            save_state(state, save_path)
+        except Exception:
+            pass
+    if not result.get("ok"):
+        note = ("⚠️ %s — ye login koshish website par nahi mili "
+                "(expire ho gayi hogi). Login nahi hua." % label)
+        answer("Login koshish expire ho gayi")
+    elif decision == "rejected":
+        note = ("❌ %s — login roka gaya. Tumne \"Main nahi hu\" dabaya, "
+                "isliye ye login koshish khatam kar di gayi aur OTP bekar "
+                "ho gaya. Agar ye tum nahi the to password badal do." % label)
+        answer("Login rok diya gaya")
+    elif result.get("otpVerified"):
+        note = ("✅ %s — tumne confirm kar diya aur OTP bhi sahi dala gaya "
+                "tha. Login pura ho raha hai." % label)
+        answer("Confirm ho gaya, login pura")
+    else:
+        note = ("✅ %s — tumne confirm kar diya. Ab website par OTP dalo, "
+                "tabhi login pura hoga." % label)
+        answer("Confirm ho gaya, ab OTP dalo")
+    # Message edit karke OTP + button hata do; edit fail ho to alag
+    # message bhejo taaki Roy ko pata chale (khaas kar reject par).
+    edited = False
+    if message_id:
+        try:
+            (edit_fn or (lambda mid, t: telegram_call(
+                OTP_BOT, "editMessageText",
+                {"chat_id": ROY_CHAT_ID, "message_id": mid, "text": t,
+                 "reply_markup": {"inline_keyboard": []}})))(message_id, note)
+            edited = True
+        except Exception as err:
+            print("admin confirm edit failed err=%s" % type(err).__name__,
+                  flush=True)
+    if not edited:
+        try:
+            (send_fn or (lambda t: send_telegram(OTP_BOT, t)))(note)
+        except Exception:
+            pass
+    print("admin confirm platform=%s decision=%s" % (platform, decision),
+          flush=True)
+    return True
+
+
 # ---------- OTP + order bill polling (purana behaviour) ----------
 
 def poll_otp_once(secret, state=None, save_path=BILL_MAP_FILE):
@@ -522,11 +661,16 @@ def poll_otp_once(secret, state=None, save_path=BILL_MAP_FILE):
             text = (
                 "🔐 OTT MARKET Admin Login OTP\n\n"
                 f"OTP: {item['otp']}\n\n"
+                "Login tabhi hoga jab tum OTP dalo AUR neeche "
+                "\"✅ Haan, main hu\" dabao.\n"
                 "Ye OTP 5 minute mein expire ho jayega. "
-                "Agar tumne login nahi kiya, to password badal do."
+                "Agar ye login tumne nahi kiya, to \"❌ Main nahi hu\" "
+                "dabao — login turant ruk jayega."
             )
+            buttons = (_admin_confirm_buttons(state, "store", challenge_id)
+                       if challenge_id else None)
             try:
-                send_telegram(OTP_BOT, text)
+                send_telegram(OTP_BOT, text, buttons=buttons)
             except Exception as err:
                 # Ack mat karo — server par OTP rahega, agli poll mein dobara try.
                 # OTP khud log mein kabhi nahi.
@@ -1270,6 +1414,9 @@ def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
         try:
             if log_channel_event(helper, update):
                 pass  # channel ID/status log ho gaya, command nahi chalega
+            elif update.get("callback_query"):
+                # Admin OTP ke Haan/Nahi button (sirf Roy ke DM mein)
+                handle_admin_confirm_callback(update, state, save_path)
             else:
                 # Admin command state dict nahi chhoota (sirf offset), isliye
                 # server call lock ke bahar chalti hai aur OTP nahi rukta
@@ -1668,9 +1815,13 @@ def handle_osint_otp(header_secret, raw_body, send_fn=None, now=None):
     if not hmac.compare_digest(str(header_secret or ""), expected):
         return 401, {"ok": False, "error": "unauthorized"}
     try:
-        otp = str(json.loads(raw_body or b"{}").get("otp", ""))
+        payload = json.loads(raw_body or b"{}")
+        otp = str(payload.get("otp", ""))
+        cid = str(payload.get("cid", ""))
     except Exception:
-        otp = ""
+        otp, cid = "", ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", cid):
+        cid = ""  # cid na ho to button nahi lagega, login OTP se bhi nahi hoga
     if not re.fullmatch(r"[0-9]{6}", otp):
         return 400, {"ok": False, "error": "otp must be 6 digits"}
     with _state_lock:
@@ -1678,10 +1829,28 @@ def handle_osint_otp(header_secret, raw_body, send_fn=None, now=None):
         if len(_osint_otp_hits) >= OSINT_OTP_MAX:
             return 429, {"ok": False, "error": "too many otp requests, wait a bit"}
         _osint_otp_hits.append(now)
-    text = ("🔎 Rishu OSINT — Admin Login OTP: %s (5 minute valid). "
-            "Agar tumne login nahi kiya to kisi ko mat do." % otp)
+    text = ("🔎 Rishu OSINT — Admin Login OTP: %s (5 minute valid).\n\n"
+            "Login tabhi hoga jab tum OTP dalo AUR neeche "
+            "\"✅ Haan, main hu\" dabao. "
+            "Agar ye login tumne nahi kiya, to \"❌ Main nahi hu\" dabao "
+            "— login turant ruk jayega." % otp)
+    state = _shared_state if _shared_state is not None else load_state()
+    buttons = None
+    if cid:
+        with _state_lock:
+            buttons = _admin_confirm_buttons(state, "osint", cid)
+            try:
+                save_state(state)
+            except Exception:
+                pass
     try:
-        (send_fn or (lambda t: send_telegram(OTP_BOT, t)))(text)
+        if send_fn is not None:
+            try:
+                send_fn(text, buttons)
+            except TypeError:
+                send_fn(text)
+        else:
+            send_telegram(OTP_BOT, text, buttons=buttons)
     except Exception as err:
         print("osint otp send failed err=%s" % type(err).__name__, flush=True)
         return 502, {"ok": False, "error": "telegram send failed"}

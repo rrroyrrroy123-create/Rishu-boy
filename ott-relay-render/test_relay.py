@@ -122,6 +122,11 @@ relay.poll_otp_once("fake-secret", state, state_path)
 check("OTP Roy ko OTP bot se gaya",
       len(sent) == 1 and sent[0][0] == relay.OTP_BOT
       and sent[0][1] == relay.ROY_CHAT_ID and "123456" in sent[0][2])
+_kb = (sent[0][3] or {}).get("inline_keyboard") or [[]]
+check("OTP ke saath Haan/Nahi button gaye",
+      [b["text"] for b in _kb[0]] == ["✅ Haan, main hu", "❌ Main nahi hu"]
+      and _kb[0][0]["callback_data"].startswith("adm:y:")
+      and _kb[0][1]["callback_data"].startswith("adm:n:"))
 check("OTP ack gaya", acks == [("/api/admin/otp/ack", ["ch1"])])
 sent.clear(); acks.clear()
 relay.poll_otp_once("fake-secret", state, state_path)  # wahi entry dobara
@@ -503,9 +508,8 @@ code, obj = relay.handle_osint_otp(
     send_fn=osint_sent.append)
 check("osint otp: sahi secret par fixed format gaya",
       code == 200 and obj.get("ok") is True and len(osint_sent) == 1 and
-      osint_sent[0] == "🔎 Rishu OSINT — Admin Login OTP: 123456 "
-                       "(5 minute valid). Agar tumne login nahi kiya to "
-                       "kisi ko mat do.")
+      "Rishu OSINT — Admin Login OTP: 123456" in osint_sent[0] and
+      "Haan, main hu" in osint_sent[0] and "Main nahi hu" in osint_sent[0])
 for _ in range(4):
     relay.handle_osint_otp("test-osint-secret", b'{"otp":"123456"}',
                            send_fn=osint_sent.append)
@@ -990,6 +994,60 @@ try:
           == relay.ORDER_ALLOWED_UPDATES)
 finally:
     relay.telegram_call = _orig_call
+
+
+# ---- 11. Admin login confirm button (Haan / Nahi) ----
+_decisions = []
+_answers = []
+_edits = []
+_tok = _kb[0][0]["callback_data"].split(":")[2]
+def _cb(data, from_id=relay.ROY_CHAT_ID, chat_id=relay.ROY_CHAT_ID):
+    return {"callback_query": {"id": "cb1", "data": data,
+            "from": {"id": from_id},
+            "message": {"message_id": 555, "text": "OTP wala message",
+                        "chat": {"id": chat_id, "type": "private"}}}}
+def _decide(platform, cid, decision):
+    _decisions.append((platform, cid, decision))
+    return {"ok": True, "status": decision, "otpVerified": False}
+# Ajnabi dabaye to kuch nahi hota
+relay.handle_admin_confirm_callback(
+    _cb("adm:n:" + _tok, from_id=999, chat_id=999), state, state_path,
+    decide_fn=_decide, answer_fn=lambda c, t: _answers.append(t),
+    edit_fn=lambda m, t: _edits.append(t))
+check("confirm: ajnabi ka button kuch nahi karta",
+      _decisions == [] and _answers == [] and _edits == []
+      and _tok in state["admin_confirm"])
+# Roy "Main nahi hu" dabaye -> rejected decision + login roka gaya message
+relay.handle_admin_confirm_callback(
+    _cb("adm:n:" + _tok), state, state_path,
+    decide_fn=_decide, answer_fn=lambda c, t: _answers.append(t),
+    edit_fn=lambda m, t: _edits.append(t))
+check("confirm: Nahi dabane par rejected gaya",
+      _decisions == [("store", "ch1", "rejected")])
+check("confirm: Roy ko login roka gaya bataya, OTP message edit hua",
+      _edits and "login roka gaya" in _edits[0] and "123456" not in _edits[0])
+check("confirm: token ek hi baar chalta hai", _tok not in state["admin_confirm"])
+# Haan wala rasta (osint)
+_btns = relay._admin_confirm_buttons(state, "osint", "cid-osint-1")
+_tok2 = _btns[0][0]["callback_data"].split(":")[2]
+relay.handle_admin_confirm_callback(
+    _cb("adm:y:" + _tok2), state, state_path,
+    decide_fn=_decide, answer_fn=lambda c, t: _answers.append(t),
+    edit_fn=lambda m, t: _edits.append(t))
+check("confirm: Haan dabane par approved gaya",
+      _decisions[-1] == ("osint", "cid-osint-1", "approved")
+      and "confirm kar diya" in _edits[-1])
+# Expire token par decision nahi jata
+_btns = relay._admin_confirm_buttons(state, "store", "ch-exp")
+_tok3 = _btns[0][0]["callback_data"].split(":")[2]
+state["admin_confirm"][_tok3]["exp"] = 0
+_before = len(_decisions)
+relay.handle_admin_confirm_callback(
+    _cb("adm:y:" + _tok3), state, state_path,
+    decide_fn=_decide, answer_fn=lambda c, t: _answers.append(t),
+    edit_fn=lambda m, t: _edits.append(t))
+check("confirm: expire token par decision nahi gaya",
+      len(_decisions) == _before)
 
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)
