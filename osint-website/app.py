@@ -34,7 +34,10 @@ OTP_TTL = 300          # 5 minute
 OTP_MAX_TRIES = 3      # itni galat try par challenge khatam
 _admin_challenges = {}  # cid -> {hash, exp, tries} (sirf memory mein)
 _admin_login_hits = {}  # ip -> [timestamps] password/OTP rate limit ke liye
-SECRET = os.environ.get("SECRET_KEY", "rishu-osint-change-me")
+_user_auth_hits = {}    # ip -> [timestamps] user login/signup rate limit
+# SECRET_KEY env na ho to har restart par naya random secret: repo mein
+# likha koi default secret nahi, warna koi bhi admin cookie bana sakta tha.
+SECRET = os.environ.get("SECRET_KEY", "").strip() or secrets.token_hex(32)
 # Encrypted daily backup: key sirf Railway env mein (BACKUP_KEY), code/chat
 # mein kabhi nahi. File ott-relay ke through @panalrishubot se Roy ke
 # private DM mein jati hai (channel/group mein kabhi nahi). Key set na ho
@@ -123,7 +126,7 @@ def parse_rupees(v, default=None):
         return default
 
 def welcome_bonus_paise(d):
-    return parse_rupees(d["settings"].get("welcome_bonus", "10"), 1000) or 0
+    return max(0, parse_rupees(d["settings"].get("welcome_bonus", "10"), 1000) or 0)
 
 def normalize(d):
     """Fill in new fields without touching existing users/admin data."""
@@ -214,9 +217,13 @@ def parse_cookie(raw, role):
             val = part.split("=", 1)[1]
             bits = val.rsplit(":", 1)
             if len(bits) == 2 and hmac.compare_digest(bits[1], sign(bits[0])):
-                r, user, exp = bits[0].split(":", 2)
-                if r == role and int(exp) > time.time():
-                    return unquote(user)
+                parts = bits[0].split(":", 2)
+                if len(parts) == 3 and parts[0] == role:
+                    try:
+                        if int(parts[2]) > time.time():
+                            return unquote(parts[1])
+                    except ValueError:
+                        pass
     return None
 
 def esc(s):
@@ -227,20 +234,23 @@ def _otp_hash(cid, otp):
     return hmac.new(SECRET.encode(), f"{cid}:{otp}".encode(),
                     hashlib.sha256).hexdigest()
 
-def _admin_rate_ok(ip, limit=10, window=600):
-    """Ek IP se 10 minute mein `limit` se zyada admin login try nahi."""
+def _rate_ok(store, ip, limit, window=600):
+    """Ek IP se `window` second mein `limit` se zyada try nahi."""
     now = time.time()
-    hits = [t for t in _admin_login_hits.get(ip, []) if now - t < window]
+    hits = [t for t in store.get(ip, []) if now - t < window]
     if len(hits) >= limit:
-        _admin_login_hits[ip] = hits
+        store[ip] = hits
         return False
     hits.append(now)
-    _admin_login_hits[ip] = hits
-    if len(_admin_login_hits) > 1000:  # memory bounded rakho
-        for k in [k for k, v in _admin_login_hits.items()
+    store[ip] = hits
+    if len(store) > 1000:  # memory bounded rakho
+        for k in [k for k, v in store.items()
                   if not v or now - v[-1] >= window]:
-            _admin_login_hits.pop(k, None)
+            store.pop(k, None)
     return True
+
+def _admin_rate_ok(ip, limit=10, window=600):
+    return _rate_ok(_admin_login_hits, ip, limit, window)
 
 def _send_admin_otp(otp):
     """Relay ko OTP do; wo @panalrishubot se Roy ke DM mein bhejega.
@@ -474,6 +484,48 @@ def _backup_scheduler():
             print("backup scheduler error:", type(e).__name__, flush=True)
         time.sleep(60)
 
+def _host_is_public(host):
+    """Host public internet par hai? Literal private IP, localhost aur
+    private IP par resolve hone wale domain (SSRF) sab block."""
+    host = (host or "").strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith((".local", ".internal")):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        # 198.18.0.0/15 fake-IP DNS proxy range hai (kuch network par
+        # har domain wahi resolve hota hai aur proxy asal site par le
+        # jata hai) — use chhodo. 100.64.0.0/10 (CGNAT / Railway
+        # private networking) is_global=False hai par is_private bhi
+        # False, isliye alag se block. Baaki sirf global IP chalega.
+        if ip.version == 4 and ip in ipaddress.ip_network("198.18.0.0/15"):
+            continue
+        if ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"):
+            return False
+        if not ip.is_global or ip.is_multicast:
+            return False
+    return True
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirect sirf public host par, warna ruk jao (SSRF band)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl)
+        if parsed.scheme not in ("http", "https") or not _host_is_public(parsed.hostname):
+            raise ValueError("This website redirects to a private address. Lookup stopped.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirect)
+
 def fetch_json(url, headers=None, timeout=12):
     req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0",
                                                "Accept": "application/json", **(headers or {})})
@@ -530,8 +582,11 @@ def run_whois(v):
 
 def run_ip(v):
     v = v.strip()
-    ip = ipaddress.ip_address(v)
-    if ip.is_private or ip.is_loopback or ip.is_reserved:
+    try:
+        ip = ipaddress.ip_address(v)
+    except ValueError:
+        raise ValueError("Please enter a valid IP address, like 8.8.8.8")
+    if not ip.is_global:
         raise ValueError("Please enter a public IP address.")
     j = fetch_json(f"https://ipwho.is/{quote(v)}")
     if not j.get("success", True):
@@ -544,8 +599,11 @@ def run_ip(v):
 
 def run_reverse_dns(v):
     v = v.strip()
-    ip = ipaddress.ip_address(v)
-    if ip.is_private or ip.is_loopback or ip.is_reserved:
+    try:
+        ip = ipaddress.ip_address(v)
+    except ValueError:
+        raise ValueError("Please enter a valid IP address, like 8.8.8.8")
+    if not ip.is_global:
         raise ValueError("Please enter a public IP address.")
     ptr = ip.reverse_pointer
     try:
@@ -576,19 +634,25 @@ def run_mac(v):
 
 def run_ssl(v):
     d = clean_domain(v)
-    try:
-        certs = fetch_json(f"https://crt.sh/?q={quote(d)}&output=json", timeout=15)
-        exact = [c for c in certs if d in (c.get("name_value", "").split("\n"))]
-        pick = max(exact or certs, key=lambda c: c.get("not_after", ""))
-        return rows([("Domain", d), ("Issued to", pick.get("common_name")),
-                     ("Issuer", pick.get("issuer_name")), ("Valid from", pick.get("not_before")),
-                     ("Valid till", pick.get("not_after")), ("Certificate ID", pick.get("id"))])
-    except Exception:
-        pass
+    for _try in range(2):  # crt.sh kabhi-kabhi 502 deta hai, ek retry
+        try:
+            certs = fetch_json(f"https://crt.sh/?q={quote(d)}&output=json", timeout=15)
+            exact = [c for c in certs if d in (c.get("name_value", "").split("\n"))]
+            pick = max(exact or certs, key=lambda c: c.get("not_after", ""))
+            return rows([("Domain", d), ("Issued to", pick.get("common_name")),
+                         ("Issuer", pick.get("issuer_name")), ("Valid from", pick.get("not_before")),
+                         ("Valid till", pick.get("not_after")), ("Certificate ID", pick.get("id"))])
+        except Exception:
+            continue
+    if not _host_is_public(d):
+        raise ValueError("SSL data not available for this domain.")
     ctx = ssl.create_default_context()
-    with socket.create_connection((d, 443), timeout=10) as sock:
-        with ctx.wrap_socket(sock, server_hostname=d) as ss:
-            cert = ss.getpeercert()
+    try:
+        with socket.create_connection((d, 443), timeout=10) as sock:
+            with ctx.wrap_socket(sock, server_hostname=d) as ss:
+                cert = ss.getpeercert()
+    except Exception:
+        raise ValueError("SSL certificate could not be checked for this domain.")
     def flat(x):
         return ", ".join(f"{k}={val}" for part in x for k, val in part)
     return rows([("Domain", d), ("Issued to", flat(cert.get("subject", []))),
@@ -599,11 +663,16 @@ def run_headers(v):
     v = v.strip()
     if not v.startswith(("http://", "https://")):
         v = "https://" + v
-    host = urlparse(v).hostname or ""
+    parsed = urlparse(v)
+    host = parsed.hostname or ""
     clean_domain(host)
+    if parsed.port not in (None, 80, 443) or not _host_is_public(host):
+        raise ValueError("Please enter a public website address.")
+    v = f"{parsed.scheme}://{host}{parsed.path or '/'}" + \
+        (f"?{parsed.query}" if parsed.query else "")
     req = urllib.request.Request(v, method="HEAD", headers={"User-Agent": "RishuOSINT/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=12) as r:
+        with _SAFE_OPENER.open(req, timeout=12) as r:
             return rows([("URL", r.geturl()), ("Status", r.status)] + list(r.headers.items()))
     except urllib.error.HTTPError as e:
         return rows([("URL", v), ("Status", e.code)] + list(e.headers.items()))
@@ -628,6 +697,9 @@ def run_bin(v):
         raise ValueError("BIN service is busy right now. Your money was refunded, please try again.")
     bank = j.get("bank", {}) or {}
     country = j.get("country", {}) or {}
+    if not any([j.get("scheme"), j.get("type"), j.get("brand"),
+                bank.get("name"), country.get("name")]):
+        raise ValueError("No information found for this BIN.")
     return rows([("BIN", digits), ("Scheme / brand", j.get("scheme")), ("Type", j.get("type")),
                  ("Category", j.get("brand")), ("Prepaid", j.get("prepaid")),
                  ("Bank", bank.get("name")), ("Bank city", bank.get("city")),
@@ -692,6 +764,8 @@ def run_username(v):
             out.append({"field": name, "value": "Not found" if e.code == 404 else f"HTTP {e.code}"})
         except Exception:
             out.append({"field": name, "value": "Could not check"})
+    if all(x["value"] == "Could not check" for x in out):
+        raise ValueError("Username check could not be completed right now.")
     return out
 
 def run_github(v):
@@ -796,7 +870,10 @@ def run_custom_api(api, value):
     """Call an admin-connected API. Key stays server-side."""
     url = api["url"].replace("{input}", quote(value.strip(), safe=""))
     parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or is_private_host(parsed.hostname):
+    if (parsed.scheme != "https" or not parsed.hostname
+            or parsed.port not in (None, 443)
+            or is_private_host(parsed.hostname)
+            or not _host_is_public(parsed.hostname)):
         raise ValueError("This API is not configured safely. Please contact support.")
     headers = {}
     key = api.get("key", "")
@@ -811,8 +888,10 @@ def run_custom_api(api, value):
             headers[api.get("key_name") or "X-API-Key"] = key
     req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0",
                                                "Accept": "application/json", **headers})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with _SAFE_OPENER.open(req, timeout=15) as r:
         body = r.read(200000).decode("utf-8", "replace")
+    if key and key in body:  # API key galti se response mein echo ho to hatao
+        body = body.replace(key, "••••")
     try:
         data = json.loads(body)
     except Exception:
@@ -836,8 +915,8 @@ def run_custom_api(api, value):
 
 def tool_price(d, tool):
     if tool["slug"] in d["tool_prices"]:
-        return int(d["tool_prices"][tool["slug"]])
-    return int(tool.get("price", 100))
+        return max(0, int(d["tool_prices"][tool["slug"]]))
+    return max(0, int(tool.get("price", 100)))
 
 def all_tools(d, include_off=False):
     tools = []
@@ -1091,8 +1170,13 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
 
     def form(self):
-        n = int(self.headers.get("Content-Length", 0))
-        raw = self.rfile.read(n).decode()
+        try:
+            n = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            n = 0
+        if n < 0 or n > 1024 * 1024:
+            return {}
+        raw = self.rfile.read(n).decode("utf-8", "replace")
         if "application/json" in self.headers.get("Content-Type", ""):
             try:
                 return json.loads(raw or "{}")
@@ -1100,12 +1184,19 @@ class H(BaseHTTPRequestHandler):
                 return {}
         return {k: v[0] for k, v in parse_qs(raw).items()}
 
+    def _secure_attr(self):
+        return "; Secure" if self.headers.get(
+            "X-Forwarded-Proto", "").split(",")[0].strip() == "https" else ""
+
+    def admin_session_cookie(self):
+        return (f"admin_session={make_cookie(ADMIN_USER, 'admin')}; Path=/; "
+                f"HttpOnly; SameSite=Lax; Max-Age=604800{self._secure_attr()}")
+
     def user_session_cookie(self, uid, remember):
         """Remember me: 90 din ki secure cookie, dobara aane par automatic
         login. Bina remember ke 1 din. Logout par cookie khatm ho jati hai."""
         days = 90 if remember else 1
-        secure = "; Secure" if self.headers.get(
-            "X-Forwarded-Proto", "").split(",")[0].strip() == "https" else ""
+        secure = self._secure_attr()
         return (f"user_session={make_cookie(uid, 'user', days)}; Path=/; "
                 f"HttpOnly; SameSite=Lax; Max-Age={days * 86400}{secure}")
 
@@ -1151,10 +1242,7 @@ class H(BaseHTTPRequestHandler):
             user = None
         if path == "/healthz":
             return self.send_json({"ok": True, "site": d["settings"]["site_name"],
-                                   "tools": len(all_tools(d)), "users": len(d["users"]),
-                                   "admin_otp": bool(OTP_RELAY_SECRET),
-                                   "backup_configured": bool(BACKUP_KEY and OTP_RELAY_SECRET),
-                                   "last_backup_ist": (d.get("backup_meta") or {}).get("last_backup_ist")})
+                                   "tools": len(all_tools(d))})
         if path == "/":
             body, hero = home_body(d, user)
             return self.send_html(page("Home", body, d, user, hero))
@@ -1276,6 +1364,7 @@ Our team verifies the payment and credits your wallet.</div>
 <p class="small">↩️ If this lookup fails or finds no result, {fmt_money(tool['price_paise'])} is refunded to your wallet automatically.</p>
 <div id="out"></div></div>
 <script>
+function escH(s){{return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}}
 async function run(){{let v=document.getElementById('val').value.trim();let m=document.getElementById('msg');
 let o=document.getElementById('out');let b=document.getElementById('runbtn');
 if(!v){{m.textContent='Please enter a value.';return}}
@@ -1283,11 +1372,11 @@ b.disabled=true;m.textContent='Searching...';o.innerHTML='';
 try{{let r=await fetch('/api/run',{{method:'POST',headers:{{'Content-Type':'application/json'}},
 body:JSON.stringify({{slug:'{esc(slug)}',value:v}})}});let j=await r.json();m.textContent='';
 if(j.balance!==undefined)document.getElementById('bal').textContent=j.balance;
-if(!j.ok){{o.innerHTML='<p class="err">'+j.error+'</p>';return}}
+if(!j.ok){{o.innerHTML='<p class="err">'+escH(j.error)+'</p>';return}}
 let h='<p class="ok">✓ Result found. Charged '+j.charged+'. Balance: '+j.balance+'</p>';
 h+='<table><tr><th>Field</th><th>Value</th></tr>';
 j.rows.forEach(x=>{{h+='<tr><td>'+x.field+'</td><td>'+x.value+'</td></tr>'}});h+='</table>';
-if(j.raw)h+='<h3>Raw data</h3><pre>'+j.raw.replace(/</g,'&lt;')+'</pre>';o.innerHTML=h;
+if(j.raw)h+='<h3>Raw data</h3><pre>'+escH(j.raw)+'</pre>';o.innerHTML=h;
 }}catch(e){{m.textContent='Something went wrong. Try again.'}}b.disabled=false}}
 document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter')run()}});
 </script>"""
@@ -1542,7 +1631,8 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                 with LOCK:
                     d = load()
                     me = find_user(d, user)
-                    me["wallet_paise"] += price
+                    if me:
+                        me["wallet_paise"] += price
                     d["transactions"].append({"id": secrets.token_hex(4), "user": user, "amount": price,
                                               "type": "refund",
                                               "note": f"Auto-refund (no result): {tool['name']}",
@@ -1553,7 +1643,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                     d["history"] = d["history"][-2000:]
                     d["transactions"] = d["transactions"][-5000:]
                     save(d)
-                    balance = me["wallet_paise"]
+                    balance = me["wallet_paise"] if me else 0
                 return self.send_json({"ok": False, "refunded": True, "balance": fmt_money(balance),
                                        "error": f"{msg} ↩️ {fmt_money(price)} refunded to your wallet. "
                                                 f"Balance: {fmt_money(balance)}"})
@@ -1567,15 +1657,20 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                 d["history"] = d["history"][-2000:]
                 d["transactions"] = d["transactions"][-5000:]
                 save(d)
-                balance = find_user(d, user)["wallet_paise"]
+                _me = find_user(d, user)
+                balance = _me["wallet_paise"] if _me else 0
             safe = [{"field": esc(r["field"]), "value": esc(r["value"])} for r in rows_out]
             return self.send_json({"ok": True, "rows": safe, "raw": raw,
                                    "charged": fmt_money(price), "balance": fmt_money(balance)})
         if path == "/signup":
+            if not _rate_ok(_user_auth_hits, self.client_ip(), 10):
+                return self.redirect("/signup?err=" + quote(
+                    "Too many tries. Please wait 10 minutes and try again."))
             uid = str(f.get("id", "")).strip().lower()
             pw = str(f.get("password", ""))
             name = str(f.get("name", "")).strip()[:60]
-            if not uid or len(pw) < 6 or not name:
+            if (not re.fullmatch(r"[a-z0-9._%+@-]{3,80}", uid)
+                    or not 6 <= len(pw) <= 200 or not name):
                 return self.redirect("/signup?err=" + quote("Fill all fields. Password must be 6+ characters."))
             with LOCK:
                 d = load()
@@ -1591,8 +1686,11 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
             return self.redirect("/wallet?msg=" + quote(f"Welcome! {fmt_money(bonus)} bonus added to your wallet."),
                                  self.user_session_cookie(uid, f.get("remember") == "1"))
         if path == "/login":
+            if not _rate_ok(_user_auth_hits, self.client_ip(), 30):
+                return self.redirect("/login?err=" + quote(
+                    "Too many tries. Please wait 10 minutes and try again."))
             uid = str(f.get("id", "")).strip().lower()
-            pw = str(f.get("password", ""))
+            pw = str(f.get("password", ""))[:200]
             with LOCK:
                 d = load()
             me = find_user(d, uid)
@@ -1606,7 +1704,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                 return self.redirect("/login")
             amount = parse_rupees(f.get("amount", ""))
             utr = str(f.get("utr", "")).strip()[:40]
-            if not amount or amount <= 0 or len(utr) < 6:
+            if not amount or amount <= 0 or amount > 10000000 or len(utr) < 6:
                 return self.redirect("/wallet?msg=" + quote("Enter a valid amount and your UPI reference (UTR) number."))
             with LOCK:
                 d = load()
@@ -1633,7 +1731,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                 # taaki admin lock na ho. Secret set hote hi OTP lazmi hai.
                 print("admin login: OTP not configured, password-only", flush=True)
                 return self.redirect("/admin",
-                                     f"admin_session={make_cookie(ADMIN_USER, 'admin')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+                                     self.admin_session_cookie())
             cid = _new_admin_challenge()
             if not cid:
                 return self.redirect("/admin?err=" + quote(
@@ -1650,7 +1748,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
             if hmac.compare_digest(_otp_hash(cid, otp), ch["hash"]):
                 _admin_challenges.pop(cid, None)
                 return self.redirect("/admin",
-                                     f"admin_session={make_cookie(ADMIN_USER, 'admin')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+                                     self.admin_session_cookie())
             ch["tries"] += 1
             if ch["tries"] >= OTP_MAX_TRIES:
                 _admin_challenges.pop(cid, None)
@@ -1668,14 +1766,21 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                     if not url.startswith("https://") or "{input}" not in url:
                         return self.redirect("/admin?msg=" + quote("API URL must start with https:// and contain {input}"))
                     cat = f.get("cat") if f.get("cat") in CAT_BY_NAME else "Business & Verification"
+                    auth = f.get("auth") if f.get("auth") in (
+                        "header", "bearer", "query", "none") else "header"
+                    key_name = str(f.get("key_name", "X-API-Key")).strip()
+                    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", key_name):
+                        key_name = "X-API-Key"
                     d["apis"].append({"id": secrets.token_hex(4),
                                       "name": str(f.get("name", "API Tool"))[:60], "cat": cat,
                                       "desc": str(f.get("desc", ""))[:160],
                                       "input_label": str(f.get("input_label", "Input"))[:60],
-                                      "price_paise": parse_rupees(f.get("price", "2"), 200),
-                                      "url": url[:500], "auth": f.get("auth", "header"),
-                                      "key_name": str(f.get("key_name", "X-API-Key"))[:60],
-                                      "key": str(f.get("key", ""))[:500], "enabled": True})
+                                      "price_paise": max(0, parse_rupees(
+                                          f.get("price", "2"), 200) or 0),
+                                      "url": url[:500], "auth": auth,
+                                      "key_name": key_name,
+                                      "key": str(f.get("key", "")).strip()[:500],
+                                      "enabled": True})
                     msg = "API connected. It is now a tool in the directory."
                 elif path == "/admin/api-toggle":
                     for a in d["apis"]:
