@@ -131,6 +131,16 @@ function renderBanner(keepSlide) {
   const slides = [];
 
   const ott = byCategory('OTT');
+  // New Year gift slide: 2 January 2027 (IST) ke baad apne aap hat jayegi.
+  if (Date.now() < Date.parse('2027-01-01T18:30:00.000Z')) {
+    slides.push(bannerSlide({
+      cls: 'slide-all', tag: '🎁 NEW YEAR GIFT',
+      title: 'New Year Gift: ₹20 OFF on Every Order',
+      sub: 'Use code HAPPYNEWYEAR at checkout. Valid till 1 January.',
+      logos: ott.slice(0, 3), category: 'All'
+    }));
+  }
+
   if (ott.length) {
     const off = bestDiscount(ott);
     slides.push(bannerSlide({

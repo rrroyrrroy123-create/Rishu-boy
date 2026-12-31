@@ -84,7 +84,8 @@ function defaultSettings() {
     smtpPort: 587,
     smtpUser: '',
     smtpPassEnc: '',
-    smtpSecure: false
+    smtpSecure: false,
+    happyNewYearPromoSeeded: false // HAPPYNEWYEAR gift promo ek hi baar judta hai
   };
 }
 
@@ -106,7 +107,8 @@ const seed = {
   settings: defaultSettings(),
   securityLog: [],
   promos: [
-    { code: 'WELCOME10', type: 'percent', value: 10, minOrder: 0, maxDiscount: 0, expiresAt: '', useLimit: 0, usedCount: 0, active: true, createdAt: new Date().toISOString() }
+    { code: 'WELCOME10', type: 'percent', value: 10, minOrder: 0, maxDiscount: 0, expiresAt: '', useLimit: 0, usedCount: 0, active: true, createdAt: new Date().toISOString() },
+    { code: 'HAPPYNEWYEAR', type: 'flat', value: 20, minOrder: 0, maxDiscount: 0, expiresAt: '2027-01-01T18:30:00.000Z', useLimit: 0, usedCount: 0, active: true, createdAt: new Date().toISOString() }
   ]
 };
 
@@ -246,6 +248,21 @@ function normalizeDb(parsed) {
       ? parsed.customers.filter((c) => c && typeof c === 'object' && c.id && typeof c.email === 'string')
       : [];
     parsed.settings = { ...defaultSettings(), ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}) };
+    // New Year gift promo (flat Rs20, 1 Jan 2027 tak): live db backup se
+    // restore hoti hai, isliye yahan ek hi baar jodo. Flag settings mein
+    // save hota hai — Roy admin se delete kare to wapas nahi aayega,
+    // aur expiry ke baad bhi nahi judega.
+    if (!parsed.settings.happyNewYearPromoSeeded) {
+      parsed.settings.happyNewYearPromoSeeded = true;
+      if (Date.now() < Date.parse('2027-01-01T18:30:00.000Z') &&
+          !parsed.promos.some((x) => x.code === 'HAPPYNEWYEAR')) {
+        parsed.promos.push(normalizePromo({
+          code: 'HAPPYNEWYEAR', type: 'flat', value: 20, minOrder: 0,
+          maxDiscount: 0, expiresAt: '2027-01-01T18:30:00.000Z',
+          useLimit: 0, usedCount: 0, active: true
+        }));
+      }
+    }
     parsed.securityLog = Array.isArray(parsed.securityLog) ? parsed.securityLog.slice(0, 200) : [];
     return parsed;
 }
@@ -323,7 +340,8 @@ function dbCounts(source = db) {
 // product price-stock badla ho to haan. Sirf seed ho to backup nahi jayega.
 function dbMeaningful(source = db) {
   const counts = dbCounts(source);
-  if (counts.orders > 0 || counts.customers > 0 || counts.promos > 1) return true;
+  const ownPromos = (source.promos || []).filter((x) => x && x.code !== 'HAPPYNEWYEAR').length;
+  if (counts.orders > 0 || counts.customers > 0 || ownPromos > 1) return true;
   const s = source.settings || {};
   if (s.emailApiKeyEnc || s.googleClientSecretEnc || s.smtpPassEnc) return true;
   if (s.loginRequired === true) return true;

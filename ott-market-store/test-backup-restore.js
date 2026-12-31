@@ -184,13 +184,18 @@ async function main() {
     status.json.backup.restoredCounts &&
     status.json.backup.restoredCounts.orders === 1 &&
     status.json.backup.restoredCounts.customers === 1 &&
-    status.json.backup.restoredCounts.promos === 2,
+    status.json.backup.restoredCounts.promos === 3, // WELCOME10 + BACKUPTEST10 + HAPPYNEWYEAR gift
     JSON.stringify(status.json));
   const promo = await req('POST', '/api/promo/validate', {
     body: { code: 'BACKUPTEST10', items: [{ id: 'netflix', qty: 1 }] }
   });
   check('test promo restore ke baad chalta hai', promo.status === 200 && promo.json.discount > 0,
     JSON.stringify(promo.json));
+  const gift = await req('POST', '/api/promo/validate', {
+    body: { code: 'HAPPYNEWYEAR', items: [{ id: 'netflix', qty: 1 }] }
+  });
+  check('HAPPYNEWYEAR gift promo restore ke baad Rs20 discount deta hai',
+    gift.status === 200 && gift.json.discount === 20, JSON.stringify(gift.json));
   const products = await req('GET', '/api/products');
   const netflix = (products.json.products || []).find((p) => p.id === 'netflix');
   check('product price/stock restore hue (139/7)',
