@@ -695,5 +695,90 @@ code, _ = relay.handle_store_backup_latest("fake-secret",
 check("store backup latest: pin na ho to 404", code == 404)
 relay._store_backup_hits = []; relay._store_latest_hits = []
 
+# ---- Channel event logging (private storage channel ID) ----
+import contextlib as _ctx
+import io as _io
+check("channel: dono bots ke allowed_updates mein my_chat_member+channel_post",
+      {"my_chat_member", "channel_post"} <= set(relay.ADMIN_ALLOWED_UPDATES)
+      and {"my_chat_member", "channel_post"} <= set(relay.ORDER_ALLOWED_UPDATES)
+      and "message" in relay.ADMIN_ALLOWED_UPDATES
+      and {"message", "callback_query"} <= set(relay.ORDER_ALLOWED_UPDATES))
+_buf = _io.StringIO()
+with _ctx.redirect_stdout(_buf):
+    _handled = relay.log_channel_event(relay.OTP_BOT, {
+        "update_id": 1,
+        "my_chat_member": {
+            "chat": {"id": -1001234567890, "type": "channel",
+                     "title": "Private Storage"},
+            "old_chat_member": {"status": "left"},
+            "new_chat_member": {"status": "administrator",
+                                "can_post_messages": True,
+                                "can_edit_messages": False}}})
+_log = _buf.getvalue()
+check("channel: my_chat_member log mein ID/naam/status/rights",
+      _handled is True and "-1001234567890" in _log
+      and "Private Storage" in _log and "@panalrishubot" in _log
+      and "new_status=administrator" in _log
+      and "can_post_messages=True" in _log)
+_buf = _io.StringIO()
+with _ctx.redirect_stdout(_buf):
+    _handled = relay.log_channel_event(relay.ORDER_BOT, {
+        "update_id": 2,
+        "channel_post": {"message_id": 7, "text": "SECRET-TEXT-123",
+                         "chat": {"id": -1001234567890, "type": "channel",
+                                  "title": "Private Storage"}}})
+_log = _buf.getvalue()
+check("channel: channel_post log mein ID/naam, post ka text kabhi nahi",
+      _handled is True and "-1001234567890" in _log
+      and "@Ottmarketorderbot" in _log and "SECRET-TEXT-123" not in _log)
+check("channel: aam message channel event nahi hai",
+      relay.log_channel_event(relay.OTP_BOT,
+                              {"message": {"text": "hi"}}) is False)
+
+# Poll loops: channel event par offset aage badhe, koi message na jaye,
+# aur getUpdates ko naye allowed_updates milein
+_poll_calls = []
+_poll_updates = [
+    {"update_id": 10, "my_chat_member": {
+        "chat": {"id": -1001234567890, "type": "channel", "title": "PS"},
+        "old_chat_member": {"status": "left"},
+        "new_chat_member": {"status": "administrator",
+                            "can_post_messages": True}}},
+    {"update_id": 11, "channel_post": {
+        "message_id": 8, "text": "SECRET-TEXT-123",
+        "chat": {"id": -1001234567890, "type": "channel", "title": "PS"}}}]
+
+
+def _fake_poll_call(bot, method, params, timeout=30):
+    _poll_calls.append((bot, method, params))
+    return {"ok": True, "result": list(_poll_updates)}
+
+
+_orig_call = relay.telegram_call
+relay.telegram_call = _fake_poll_call
+try:
+    _st = relay.empty_state(); _st["admin_offset"] = 10
+    _sent_before = len(sent)
+    with _ctx.redirect_stdout(_io.StringIO()):
+        relay.poll_admin_updates_once(
+            _st, "fake-secret", save_path=state_path,
+            send_fn=lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("channel event par message gaya")),
+            api_fn=lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("channel event par api call gaya")))
+    check("channel: admin poll offset aage, allowed_updates sahi, kuch bheja nahi",
+          _st["admin_offset"] == 12 and len(sent) == _sent_before
+          and _poll_calls[-1][2]["allowed_updates"]
+          == relay.ADMIN_ALLOWED_UPDATES)
+    _st2 = relay.empty_state(); _st2["offset"] = 10
+    with _ctx.redirect_stdout(_io.StringIO()):
+        relay.poll_bot_updates_once(_st2, save_path=state_path)
+    check("channel: order poll offset aage, allowed_updates sahi, kuch bheja nahi",
+          _st2["offset"] == 12 and len(sent) == _sent_before
+          and _poll_calls[-1][2]["allowed_updates"]
+          == relay.ORDER_ALLOWED_UPDATES)
+finally:
+    relay.telegram_call = _orig_call
+
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

@@ -61,6 +61,65 @@ from zoneinfo import ZoneInfo
 OTP_BOT = "otp"
 ORDER_BOT = "order"
 _TOKEN_ENV = {OTP_BOT: "OTP_BOT_TOKEN", ORDER_BOT: "ORDER_BOT_TOKEN"}
+_BOT_USERNAME = {OTP_BOT: "@panalrishubot", ORDER_BOT: "@Ottmarketorderbot"}
+# my_chat_member/channel_post: Roy ke private storage channel ki ID pata
+# karne ke liye (bot admin bane ya channel mein post aaye to log mein
+# channel ID/naam/status dikhe). Message ka text kabhi log nahi hota.
+ADMIN_ALLOWED_UPDATES = ["message", "my_chat_member", "channel_post"]
+ORDER_ALLOWED_UPDATES = ["message", "callback_query",
+                         "my_chat_member", "channel_post"]
+_MEMBER_RIGHTS = ("can_post_messages", "can_edit_messages",
+                  "can_delete_messages", "can_invite_users",
+                  "can_restrict_members", "can_pin_messages",
+                  "can_promote_members", "can_manage_chat",
+                  "can_manage_video_chats", "can_change_info",
+                  "is_anonymous")
+
+
+def _safe_log_text(value, limit=120):
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    return text[:limit]
+
+
+def log_channel_event(bot, update):
+    """my_chat_member/channel_post update ko log karo (channel ID, naam,
+    bot ka status/rights). True wapas = ye channel event tha, aage koi
+    command/relay handle nahi karna. Post ka text/caption/file kabhi
+    log nahi hota — private storage channel mein secret ho sakta hai."""
+    if not isinstance(update, dict):
+        return False
+    bot_name = _BOT_USERNAME.get(bot, str(bot))
+    member = update.get("my_chat_member")
+    if isinstance(member, dict):
+        chat = member.get("chat") or {}
+        old = member.get("old_chat_member") or {}
+        new = member.get("new_chat_member") or {}
+        rights = ",".join("%s=%s" % (key, bool(new[key]))
+                           for key in _MEMBER_RIGHTS if key in new)
+        print("channel event bot=%s type=my_chat_member chat_id=%s "
+              "chat_type=%s title=%r username=%s old_status=%s "
+              "new_status=%s rights=%s" % (
+                  bot_name, chat.get("id"), _safe_log_text(chat.get("type")),
+                  _safe_log_text(chat.get("title")),
+                  _safe_log_text(chat.get("username")),
+                  _safe_log_text(old.get("status")),
+                  _safe_log_text(new.get("status")), rights or "-"),
+              flush=True)
+        return True
+    post = update.get("channel_post")
+    if isinstance(post, dict):
+        chat = post.get("chat") or {}
+        print("channel event bot=%s type=channel_post chat_id=%s "
+              "chat_type=%s title=%r username=%s message_id=%s "
+              "has_text=%s has_document=%s has_photo=%s" % (
+                  bot_name, chat.get("id"), _safe_log_text(chat.get("type")),
+                  _safe_log_text(chat.get("title")),
+                  _safe_log_text(chat.get("username")),
+                  post.get("message_id"), bool(post.get("text")),
+                  bool(post.get("document")), bool(post.get("photo"))),
+              flush=True)
+        return True
+    return False
 REQUIRED_ENV = ("OTP_BOT_TOKEN", "ORDER_BOT_TOKEN",
                 "ADMIN_OTP_RELAY_SECRET", "STORE_URL")
 
@@ -1183,7 +1242,8 @@ def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
         # Pehli baar: purane pending command ignore karo, warna admin bot
         # chalu hote hi purani baat par price/stock badal sakta hai
         data = telegram_call(helper, "getUpdates", {
-            "offset": -1, "timeout": 0, "limit": 1, "allowed_updates": ["message"],
+            "offset": -1, "timeout": 0, "limit": 1,
+            "allowed_updates": ADMIN_ALLOWED_UPDATES,
         })
         results = data.get("result") or []
         state["admin_offset"] = (results[-1]["update_id"] + 1) if results else 0
@@ -1197,16 +1257,19 @@ def poll_admin_updates_once(state, secret, save_path=BILL_MAP_FILE,
     offset = state["admin_offset"]
     data = telegram_call(helper, "getUpdates", {
         "offset": offset, "timeout": long_poll, "limit": 100,
-        "allowed_updates": ["message"],
+        "allowed_updates": ADMIN_ALLOWED_UPDATES,
     }, timeout=long_poll + 15)
     for update in sorted(data.get("result") or [], key=lambda u: u.get("update_id", 0)):
         update_id = update.get("update_id")
         if not isinstance(update_id, int) or update_id < offset:
             continue
         try:
-            # Admin command state dict nahi chhoota (sirf offset), isliye
-            # server call lock ke bahar chalti hai aur OTP nahi rukta
-            handle_admin_update(update, send_fn, api_fn)
+            if log_channel_event(helper, update):
+                pass  # channel ID/status log ho gaya, command nahi chalega
+            else:
+                # Admin command state dict nahi chhoota (sirf offset), isliye
+                # server call lock ke bahar chalti hai aur OTP nahi rukta
+                handle_admin_update(update, send_fn, api_fn)
         except Exception as err:
             # Ek kharab update par atke mat raho; command dobara chalane se
             # price/stock phir badal sakta hai, isliye offset aage badhao.
@@ -1473,7 +1536,7 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll
         # hote hi purane reply/message achanak customer ko ja sakte hain
         data = telegram_call(helper, "getUpdates", {
             "offset": -1, "timeout": 0, "limit": 1,
-            "allowed_updates": ["message", "callback_query"],
+            "allowed_updates": ORDER_ALLOWED_UPDATES,
         })
         results = data.get("result") or []
         state["offset"] = (results[-1]["update_id"] + 1) if results else 0
@@ -1486,11 +1549,19 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll
     offset = state["offset"]
     data = telegram_call(helper, "getUpdates", {
         "offset": offset, "timeout": long_poll, "limit": 100,
-        "allowed_updates": ["message", "callback_query"],
+        "allowed_updates": ORDER_ALLOWED_UPDATES,
     }, timeout=long_poll + 15)
     for update in sorted(data.get("result") or [], key=lambda u: u.get("update_id", 0)):
         update_id = update.get("update_id")
         if not isinstance(update_id, int) or update_id < offset:
+            continue
+        if update.get("my_chat_member") or update.get("channel_post"):
+            # Channel ID/status sirf log hota hai, relay chat nahi chalega
+            log_channel_event(helper, update)
+            offset = update_id + 1
+            with _state_lock:
+                state["offset"] = offset
+                save_state(state, save_path)
             continue
         if update.get("callback_query"):
             # Approve/Reject button (OSINT top-up ya OTT MARKET UPI bill):
