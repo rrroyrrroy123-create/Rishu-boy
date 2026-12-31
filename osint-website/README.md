@@ -1,14 +1,46 @@
 # Rishu OSINT
 
-Public information tools website. Stdlib-only Python, no packages needed.
+Public information lookup service with a prepaid wallet. Python stdlib only
+(+ psycopg2 when `DATABASE_URL` is set).
 
-- Landing page with tool categories and plans
-- User signup/login and workspace (search, tool pages, result table + raw JSON)
-- Safe public tools: DNS, Domain WHOIS (RDAP), IP info, SSL check, HTTP headers,
-  IFSC lookup, PIN code lookup, username check
-- Separate admin panel at `/admin`: users, plans, tools on/off, site settings,
-  and **Connect an API** — add an API URL with `{input}` plus its key; it becomes
-  a new tool. Keys stay server-side and are masked in the panel.
+## Structure
+
+- Dark navy header / hero / footer, pale background, white rounded cards,
+  blue buttons, green price pills, stats chips, hamburger drawer
+  (Home, Services Directory, Lookup History, Wallet, Sign In, Get Started,
+  Telegram/Instagram links)
+- Hero: Register & Get ₹10 Bonus + View Services, stats chips
+- Service Directory: 6 category cards → tool cards with per-lookup price pill,
+  back button, "Sign In to Run" for guests
+- How It Works (3 steps) + auto-refund banner, FAQ accordion (billing/refund),
+  footer with quick links, categories, legal and support
+
+## Wallet model
+
+- ₹10 welcome bonus on signup (existing accounts get it once on upgrade)
+- Per-lookup price per tool, set by admin in `/admin`; balance is deducted
+  when a lookup runs
+- Automatic full refund if the lookup fails or finds no result
+- Lookup history + wallet transactions for every user
+- UPI top-up is **manual / admin-approved** (no payment gateway yet): user
+  pays to the admin's UPI ID, submits amount + UTR on the Wallet page, admin
+  verifies and approves/rejects in `/admin`
+- Admin can add/remove wallet money for any user with a reason
+
+## Tools (safe public data only)
+
+6 categories, 15 tools: DNS, WHOIS (RDAP), SSL, HTTP headers, IP info,
+reverse DNS, MAC vendor, IFSC, card BIN (first 6–8 digits only), PIN code,
+country info, username check, GitHub profile, GSTIN format/checksum
+validator, email domain/MX check. No personal-data tools.
+
+## Admin (`/admin`)
+
+Separate login (env `ADMIN_USER` / `ADMIN_PASSWORD`): pending top-up
+approvals, users + wallet adjust, tool price and on/off, recent lookups,
+site settings (name, tagline, welcome bonus, UPI ID, support, Telegram,
+Instagram), and **Connect an API** — add an API URL with `{input}`, a price
+and its key; it becomes a new tool. Keys stay server-side and are masked.
 
 ## Run
 
@@ -16,5 +48,21 @@ Public information tools website. Stdlib-only Python, no packages needed.
 ADMIN_USER=admin ADMIN_PASSWORD='your-password' SECRET_KEY='random' PORT=10000 python3 app.py
 ```
 
-Data is stored in `data.json` next to `app.py`. On free hosting it may reset
-on redeploy/restart; add a database later for permanent data.
+Data is stored in Postgres when `DATABASE_URL` is set (permanent, survives
+redeploys), otherwise in `data.json` next to `app.py`. Existing users and
+admin login are preserved across upgrades; new fields are added in place.
+
+## Database: Railway Postgres now, Supabase-ready
+
+The site reads a single `DATABASE_URL` env var and works with any Postgres:
+
+- **Now:** Railway Postgres (`osint-postgres` service) — permanent, live.
+- **Switch to Supabase anytime:** create a free project at supabase.com,
+  copy its Postgres connection string (Project Settings → Database →
+  Connection string, "Transaction pooler" URI), and paste it as
+  `DATABASE_URL` in the Railway `rishu-osint` service Variables. Redeploy
+  happens automatically; the `app_state` table is created on first use and
+  SSL (`sslmode=require`) is added automatically if missing. Never paste
+  the connection string in chat — only in Railway Variables.
+- Note: switching starts with an empty database on Supabase (new signups,
+  ₹10 bonus). Existing Railway data does not copy itself over.

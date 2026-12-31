@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Rishu OSINT - public information tools workspace. Stdlib only.
-Safe public tools only (DNS, WHOIS/RDAP, IP, SSL, IFSC, PIN, username).
-Admin can connect extra APIs later from the admin panel; API keys stay
-server-side and are never sent to the browser.
+"""Rishu OSINT - public information lookup service with a prepaid wallet.
+
+Safe public tools only (DNS, WHOIS/RDAP, IP, SSL, headers, IFSC, PIN,
+username, MAC vendor, BIN, GSTIN format, country, GitHub profile, email MX).
+No personal-data tools. Admin can connect extra APIs from /admin; keys stay
+server-side, masked in the panel, never sent to the browser.
 Data lives in Postgres when DATABASE_URL is set (permanent), else data.json.
+DATABASE_URL can point at Railway Postgres or Supabase Postgres: paste the
+Supabase connection string into the Railway Variables and it switches over.
+Wallet: welcome bonus on signup, per-lookup price set by admin, automatic
+refund when a lookup fails or finds no result, full lookup history.
+UPI top-up is manual / admin-approved (no payment gateway yet).
 """
 import hashlib, hmac, html, ipaddress, json, os, re, secrets, socket, ssl, threading, time
 import urllib.request, urllib.error
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 
@@ -16,36 +24,117 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 SECRET = os.environ.get("SECRET_KEY", "rishu-osint-change-me")
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 LOCK = threading.Lock()
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
+CATEGORIES = [
+    {"slug": "domain-network", "name": "Domain & Network", "icon": "🌐",
+     "desc": "DNS, WHOIS, SSL and website header checks for any domain."},
+    {"slug": "ip-connectivity", "name": "IP & Connectivity", "icon": "📡",
+     "desc": "IP location, reverse DNS and MAC vendor information."},
+    {"slug": "banking-codes", "name": "Banking & Codes", "icon": "🏦",
+     "desc": "IFSC branch details and public card BIN information."},
+    {"slug": "location-postal", "name": "Location & Postal", "icon": "📍",
+     "desc": "Indian PIN codes and public country information."},
+    {"slug": "public-profiles", "name": "Public Profiles", "icon": "👤",
+     "desc": "Public username and GitHub profile checks."},
+    {"slug": "business-verification", "name": "Business & Verification", "icon": "✅",
+     "desc": "GSTIN format validation and email domain checks."},
+]
+CAT_BY_NAME = {c["name"]: c for c in CATEGORIES}
+CAT_BY_SLUG = {c["slug"]: c for c in CATEGORIES}
+
+# price = default per-lookup price in paise (admin can change it in /admin)
 BUILTIN_TOOLS = [
-    {"slug": "dns-lookup", "name": "DNS Lookup", "cat": "Domain & Network", "icon": "🌐",
-     "desc": "A, AAAA, MX, NS, TXT and CNAME records of any domain.", "input": "Domain (example.com)", "plan": "free"},
-    {"slug": "whois", "name": "Domain WHOIS", "cat": "Domain & Network", "icon": "🗂️",
-     "desc": "Registrar, creation and expiry dates from public RDAP data.", "input": "Domain (example.com)", "plan": "free"},
-    {"slug": "ip-info", "name": "IP Information", "cat": "Domain & Network", "icon": "📍",
-     "desc": "Country, city, ISP and ASN for a public IP address.", "input": "IP address (8.8.8.8)", "plan": "free"},
-    {"slug": "ssl-check", "name": "SSL Certificate Check", "cat": "Domain & Network", "icon": "🔒",
-     "desc": "Certificate issuer and expiry date of a website.", "input": "Domain (example.com)", "plan": "free"},
-    {"slug": "http-headers", "name": "HTTP Headers", "cat": "Domain & Network", "icon": "🧾",
-     "desc": "Response headers and status of a public website.", "input": "Website (https://example.com)", "plan": "free"},
-    {"slug": "ifsc-lookup", "name": "IFSC Lookup", "cat": "Banking & Codes", "icon": "🏦",
-     "desc": "Bank, branch and address for an IFSC code.", "input": "IFSC code (SBIN0001234)", "plan": "free"},
-    {"slug": "pin-lookup", "name": "PIN Code Lookup", "cat": "Banking & Codes", "icon": "✉️",
-     "desc": "Post offices and district for an Indian PIN code.", "input": "PIN code (110001)", "plan": "free"},
-    {"slug": "username-check", "name": "Username Check", "cat": "Public Profiles", "icon": "👤",
-     "desc": "Check if a username exists on GitHub, GitLab and more.", "input": "Username", "plan": "free"},
+    {"slug": "dns-lookup", "name": "DNS Lookup", "cat": "Domain & Network", "icon": "🌐", "price": 100,
+     "desc": "A, AAAA, MX, NS, TXT and CNAME records of any domain.", "input": "Domain (example.com)"},
+    {"slug": "whois", "name": "Domain WHOIS", "cat": "Domain & Network", "icon": "🗂️", "price": 200,
+     "desc": "Registrar, creation and expiry dates from public RDAP data.", "input": "Domain (example.com)"},
+    {"slug": "ssl-check", "name": "SSL Certificate Check", "cat": "Domain & Network", "icon": "🔒", "price": 100,
+     "desc": "Certificate issuer and expiry date of a website.", "input": "Domain (example.com)"},
+    {"slug": "http-headers", "name": "HTTP Headers", "cat": "Domain & Network", "icon": "🧾", "price": 100,
+     "desc": "Response headers and status of a public website.", "input": "Website (https://example.com)"},
+    {"slug": "ip-info", "name": "IP Information", "cat": "IP & Connectivity", "icon": "📍", "price": 100,
+     "desc": "Country, city, ISP and ASN for a public IP address.", "input": "IP address (8.8.8.8)"},
+    {"slug": "reverse-dns", "name": "Reverse DNS (PTR)", "cat": "IP & Connectivity", "icon": "↩️", "price": 100,
+     "desc": "Hostname that a public IP address points back to.", "input": "IP address (8.8.8.8)"},
+    {"slug": "mac-vendor", "name": "MAC Vendor Lookup", "cat": "IP & Connectivity", "icon": "🔌", "price": 100,
+     "desc": "Manufacturer of a network device from its MAC address.", "input": "MAC address (AA:BB:CC:DD:EE:FF)"},
+    {"slug": "ifsc-lookup", "name": "IFSC Lookup", "cat": "Banking & Codes", "icon": "🏦", "price": 100,
+     "desc": "Bank, branch and address for an IFSC code.", "input": "IFSC code (SBIN0001234)"},
+    {"slug": "bin-lookup", "name": "Card BIN Lookup", "cat": "Banking & Codes", "icon": "💳", "price": 200,
+     "desc": "Card type, brand and issuing bank from the first 6-8 digits only.", "input": "First 6-8 digits of card"},
+    {"slug": "pin-lookup", "name": "PIN Code Lookup", "cat": "Location & Postal", "icon": "✉️", "price": 100,
+     "desc": "Post offices and district for an Indian PIN code.", "input": "PIN code (110001)"},
+    {"slug": "country-info", "name": "Country Information", "cat": "Location & Postal", "icon": "🗺️", "price": 100,
+     "desc": "Capital, currency, language, region and calling code of a country.", "input": "Country name (India)"},
+    {"slug": "username-check", "name": "Username Check", "cat": "Public Profiles", "icon": "👤", "price": 200,
+     "desc": "Check if a username exists on GitHub, GitLab, Dev.to and npm.", "input": "Username"},
+    {"slug": "github-profile", "name": "GitHub Profile", "cat": "Public Profiles", "icon": "🐙", "price": 100,
+     "desc": "Public GitHub profile: repos, followers and account age.", "input": "GitHub username"},
+    {"slug": "gstin-check", "name": "GSTIN Validator", "cat": "Business & Verification", "icon": "🧾", "price": 200,
+     "desc": "Check GSTIN format, state code and checksum validity.", "input": "GSTIN (22AAAAA0000A1Z5)"},
+    {"slug": "email-check", "name": "Email Domain Check", "cat": "Business & Verification", "icon": "📧", "price": 100,
+     "desc": "Email format plus MX records of its domain (can it receive mail?).", "input": "Email address"},
 ]
 
 SEED = {
     "users": [], "apis": [], "tool_off": [], "lookups": 0,
-    "settings": {"site_name": "Rishu OSINT", "tagline": "Public information, organised in one workspace.",
-                 "pro_price": "₹199", "pro_period": "/ month", "support": "@rishudark"},
+    "tool_prices": {}, "transactions": [], "history": [], "topup_requests": [],
+    "settings": {"site_name": "Rishu OSINT",
+                 "tagline": "Public information lookups, one simple wallet.",
+                 "support": "@rishudark", "telegram": "https://t.me/rishudark",
+                 "instagram": "", "upi_id": "", "welcome_bonus": "10"},
 }
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+def fmt_money(paise):
+    paise = int(paise or 0)
+    sign = "-" if paise < 0 else ""
+    paise = abs(paise)
+    return f"{sign}₹{paise // 100}" if paise % 100 == 0 else f"{sign}₹{paise / 100:.2f}"
+
+def parse_rupees(v, default=None):
+    try:
+        return int(round(float(str(v).replace("₹", "").strip()) * 100))
+    except Exception:
+        return default
+
+def welcome_bonus_paise(d):
+    return parse_rupees(d["settings"].get("welcome_bonus", "10"), 1000) or 0
+
+def normalize(d):
+    """Fill in new fields without touching existing users/admin data."""
+    changed = False
+    for k, v in SEED.items():
+        if k not in d:
+            d[k] = json.loads(json.dumps(v)); changed = True
+    for k, v in SEED["settings"].items():
+        if k not in d["settings"]:
+            d["settings"][k] = v; changed = True
+    bonus = welcome_bonus_paise(d)
+    for u in d["users"]:
+        if "wallet_paise" not in u:  # existing account: give the welcome bonus once
+            u["wallet_paise"] = bonus
+            u["bonus_given"] = True
+            d["transactions"].append({"id": secrets.token_hex(4), "user": u["id"], "amount": bonus,
+                                      "type": "bonus", "note": "Welcome bonus", "time": now_iso()})
+            changed = True
+        u.setdefault("plan", "free")
+    return changed
+
+def _conn_url():
+    """DATABASE_URL works as-is for Railway Postgres and Supabase Postgres.
+    Supabase needs SSL, so add sslmode=require if the pasted string lacks it."""
+    url = DATABASE_URL
+    if ("supabase.co" in url or "supabase.com" in url) and "sslmode=" not in url:
+        url += ("&" if "?" in url else "?") + "sslmode=require"
+    return url
+
 def _db():
     import psycopg2
-    conn = psycopg2.connect(DATABASE_URL, connect_timeout=8)
+    conn = psycopg2.connect(_conn_url(), connect_timeout=8)
     with conn.cursor() as cur:
         cur.execute("CREATE TABLE IF NOT EXISTS app_state (id INT PRIMARY KEY, data JSONB)")
     conn.commit()
@@ -53,37 +142,34 @@ def _db():
 
 def load():
     if DATABASE_URL:
-        try:
-            conn = _db()
-            with conn.cursor() as cur:
-                cur.execute("SELECT data FROM app_state WHERE id=1")
-                row = cur.fetchone()
-            conn.close()
-            d = row[0] if row else json.loads(json.dumps(SEED))
-            for k, v in SEED.items(): d.setdefault(k, json.loads(json.dumps(v)))
-            return d
-        except Exception as e:
-            print("DB load failed, using seed:", e, flush=True)
-            return json.loads(json.dumps(SEED))
-    try:
-        with open(DATA_FILE) as f: d = json.load(f)
-        for k, v in SEED.items(): d.setdefault(k, json.loads(json.dumps(v)))
+        conn = _db()  # errors propagate: never fall back to seed and wipe real data
+        with conn.cursor() as cur:
+            cur.execute("SELECT data FROM app_state WHERE id=1")
+            row = cur.fetchone()
+        conn.close()
+        d = row[0] if row else json.loads(json.dumps(SEED))
+        if normalize(d):
+            save(d)
         return d
+    try:
+        with open(DATA_FILE) as f:
+            d = json.load(f)
     except Exception:
-        return json.loads(json.dumps(SEED))
+        d = json.loads(json.dumps(SEED))
+    if normalize(d):
+        save(d)
+    return d
 
 def save(d):
     if DATABASE_URL:
-        try:
-            conn = _db()
-            with conn.cursor() as cur:
-                cur.execute("INSERT INTO app_state(id,data) VALUES(1,%s::jsonb) "
-                            "ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data", (json.dumps(d),))
-            conn.commit(); conn.close(); return
-        except Exception as e:
-            print("DB save failed:", e, flush=True)
+        conn = _db()
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO app_state(id,data) VALUES(1,%s::jsonb) "
+                        "ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data", (json.dumps(d),))
+        conn.commit(); conn.close(); return
     tmp = DATA_FILE + ".tmp"
-    with open(tmp, "w") as f: json.dump(d, f)
+    with open(tmp, "w") as f:
+        json.dump(d, f)
     os.replace(tmp, DATA_FILE)
 
 def hash_pw(pw, salt=None):
@@ -99,7 +185,8 @@ def make_cookie(user, role):
     return base + ":" + sign(base)
 
 def parse_cookie(raw, role):
-    if not raw: return None
+    if not raw:
+        return None
     for part in raw.split(";"):
         part = part.strip()
         if part.startswith(role + "_session="):
@@ -111,10 +198,12 @@ def parse_cookie(raw, role):
                     return unquote(user)
     return None
 
-def esc(s): return html.escape(str(s if s is not None else ""))
+def esc(s):
+    return html.escape(str(s if s is not None else ""))
 
 def fetch_json(url, headers=None, timeout=12):
-    req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0", "Accept": "application/json", **(headers or {})})
+    req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0",
+                                               "Accept": "application/json", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
@@ -138,7 +227,8 @@ def run_dns(v):
                 out.append({"field": t, "value": a.get("data", "")})
         except Exception:
             pass
-    if not out: raise ValueError("No DNS records found for this domain.")
+    if not out:
+        raise ValueError("No DNS records found for this domain.")
     return out
 
 def run_whois(v):
@@ -152,27 +242,64 @@ def run_whois(v):
             j = fetch_json(url); break
         except Exception:
             continue
-    if not j: raise ValueError("WHOIS data not available for this domain.")
+    if not j:
+        raise ValueError("WHOIS data not available for this domain.")
     pairs = [("Domain", j.get("ldhName")), ("Status", ", ".join(j.get("status", [])))]
     for e in j.get("events", []):
         pairs.append((e.get("eventAction", "event").title(), e.get("eventDate", "")[:10]))
     for ent in j.get("entities", []):
         if "registrar" in ent.get("roles", []):
             for item in ent.get("vcardArray", [[], []])[1]:
-                if item[0] == "fn": pairs.append(("Registrar", item[3]))
+                if item[0] == "fn":
+                    pairs.append(("Registrar", item[3]))
     pairs.append(("Name servers", ", ".join(n.get("ldhName", "") for n in j.get("nameservers", []))))
     return rows(pairs)
 
 def run_ip(v):
     v = v.strip()
-    ipaddress.ip_address(v)  # validate
+    ip = ipaddress.ip_address(v)
+    if ip.is_private or ip.is_loopback or ip.is_reserved:
+        raise ValueError("Please enter a public IP address.")
     j = fetch_json(f"https://ipwho.is/{quote(v)}")
-    if not j.get("success", True): raise ValueError(j.get("message", "IP not found."))
+    if not j.get("success", True):
+        raise ValueError(j.get("message", "IP not found."))
     conn = j.get("connection", {})
     return rows([("IP", j.get("ip")), ("Type", j.get("type")), ("Country", j.get("country")),
                  ("Region", j.get("region")), ("City", j.get("city")), ("PIN", j.get("postal")),
                  ("Latitude", j.get("latitude")), ("Longitude", j.get("longitude")),
                  ("ISP", conn.get("isp")), ("Organisation", conn.get("org")), ("ASN", conn.get("asn"))])
+
+def run_reverse_dns(v):
+    v = v.strip()
+    ip = ipaddress.ip_address(v)
+    if ip.is_private or ip.is_loopback or ip.is_reserved:
+        raise ValueError("Please enter a public IP address.")
+    ptr = ip.reverse_pointer
+    try:
+        j = fetch_json(f"https://dns.google/resolve?name={quote(ptr)}&type=PTR")
+        hosts = [a.get("data", "").rstrip(".") for a in j.get("Answer", [])]
+    except Exception:
+        hosts = []
+    if not hosts:
+        raise ValueError("No reverse DNS (PTR) record found for this IP.")
+    return rows([("IP", v), ("Hostname", hosts[0]), ("All PTR records", ", ".join(hosts))])
+
+def run_mac(v):
+    mac = v.strip().upper().replace("-", ":").replace(".", ":")
+    if not re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
+        raise ValueError("Please enter a valid MAC address, like AA:BB:CC:DD:EE:FF")
+    req = urllib.request.Request(f"https://api.macvendors.com/{quote(mac)}",
+                                 headers={"User-Agent": "RishuOSINT/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            vendor = r.read().decode("utf-8", "replace").strip()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ValueError("Vendor not found for this MAC address.")
+        raise
+    if not vendor:
+        raise ValueError("Vendor not found for this MAC address.")
+    return rows([("MAC address", mac), ("Vendor / manufacturer", vendor), ("OUI prefix", mac[:8])])
 
 def run_ssl(v):
     d = clean_domain(v)
@@ -189,14 +316,16 @@ def run_ssl(v):
     with socket.create_connection((d, 443), timeout=10) as sock:
         with ctx.wrap_socket(sock, server_hostname=d) as ss:
             cert = ss.getpeercert()
-    def flat(x): return ", ".join(f"{k}={val}" for part in x for k, val in part)
+    def flat(x):
+        return ", ".join(f"{k}={val}" for part in x for k, val in part)
     return rows([("Domain", d), ("Issued to", flat(cert.get("subject", []))),
                  ("Issuer", flat(cert.get("issuer", []))), ("Valid from", cert.get("notBefore")),
                  ("Valid till", cert.get("notAfter")), ("Serial", cert.get("serialNumber"))])
 
 def run_headers(v):
     v = v.strip()
-    if not v.startswith(("http://", "https://")): v = "https://" + v
+    if not v.startswith(("http://", "https://")):
+        v = "https://" + v
     host = urlparse(v).hostname or ""
     clean_domain(host)
     req = urllib.request.Request(v, method="HEAD", headers={"User-Agent": "RishuOSINT/1.0"})
@@ -208,32 +337,78 @@ def run_headers(v):
 
 def run_ifsc(v):
     code = v.strip().upper()
-    if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", code): raise ValueError("Please enter a valid IFSC code.")
+    if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", code):
+        raise ValueError("Please enter a valid IFSC code.")
     j = fetch_json(f"https://ifsc.razorpay.com/{code}")
     return rows([(k.title(), val) for k, val in j.items()])
 
+def run_bin(v):
+    digits = re.sub(r"[\s-]", "", v.strip())
+    if not re.fullmatch(r"[0-9]{6,8}", digits):
+        raise ValueError("Enter only the first 6-8 digits of the card. Never enter the full card number.")
+    try:
+        j = fetch_json(f"https://lookup.binlist.net/{digits}",
+                       headers={"Accept-Version": "3"}, timeout=12)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ValueError("No information found for this BIN.")
+        raise ValueError("BIN service is busy right now. Your money was refunded, please try again.")
+    bank = j.get("bank", {}) or {}
+    country = j.get("country", {}) or {}
+    return rows([("BIN", digits), ("Scheme / brand", j.get("scheme")), ("Type", j.get("type")),
+                 ("Category", j.get("brand")), ("Prepaid", j.get("prepaid")),
+                 ("Bank", bank.get("name")), ("Bank city", bank.get("city")),
+                 ("Country", country.get("name")), ("Currency", country.get("currency"))])
+
 def run_pin(v):
     pin = v.strip()
-    if not re.fullmatch(r"[1-9][0-9]{5}", pin): raise ValueError("Please enter a valid 6-digit PIN code.")
+    if not re.fullmatch(r"[1-9][0-9]{5}", pin):
+        raise ValueError("Please enter a valid 6-digit PIN code.")
     try:
         j = fetch_json(f"https://api.postalpincode.in/pincode/{pin}")
         offices = (j[0].get("PostOffice") or []) if j else []
     except Exception:
         offices = []
     if not offices:
-        z = fetch_json(f"https://api.zippopotam.us/in/{pin}")
+        try:
+            z = fetch_json(f"https://api.zippopotam.us/in/{pin}")
+        except Exception:
+            raise ValueError("No post office found for this PIN code.")
         return rows([("PIN code", z.get("post code")), ("Country", z.get("country"))] +
                     [(pl.get("place name"), f"{pl.get('state','')} ({pl.get('latitude','')}, {pl.get('longitude','')})")
                      for pl in z.get("places", [])])
-    if not offices: raise ValueError("No post office found for this PIN code.")
-    return [{"field": o.get("Name", ""), "value": f"{o.get('District','')}, {o.get('State','')} ({o.get('BranchType','')})"}
+    return [{"field": o.get("Name", ""),
+             "value": f"{o.get('District','')}, {o.get('State','')} ({o.get('BranchType','')})"}
             for o in offices[:30]]
+
+def run_country(v):
+    name = v.strip()
+    if not re.fullmatch(r"[A-Za-z .'-]{2,60}", name):
+        raise ValueError("Please enter a country name, like India.")
+    try:
+        j = fetch_json(f"https://countries.dev/name/{quote(name)}")
+    except urllib.error.HTTPError:
+        raise ValueError("Country not found. Check the spelling.")
+    if not isinstance(j, list) or not j:
+        raise ValueError("Country not found. Check the spelling.")
+    c = next((x for x in j if (x.get("name") or "").lower() == name.lower()), j[0])
+    currencies = ", ".join(f"{cur.get('code','')} ({cur.get('name','')})"
+                           for cur in (c.get("currencies") or []))
+    languages = ", ".join(lang.get("name", "") for lang in (c.get("languages") or []))
+    calling = ", ".join("+" + str(x).lstrip("+") for x in (c.get("callingCodes") or []))
+    return rows([("Country", c.get("name")), ("Capital", c.get("capital")),
+                 ("Region", c.get("region")), ("Sub-region", c.get("subregion")),
+                 ("Population", c.get("population")), ("Currency", currencies),
+                 ("Languages", languages), ("Calling code", calling),
+                 ("Country code", c.get("alpha2Code")),
+                 ("Timezones", ", ".join((c.get("timezones") or [])[:4]))])
 
 def run_username(v):
     u = v.strip().lstrip("@")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,39}", u): raise ValueError("Please enter a valid username.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,39}", u):
+        raise ValueError("Please enter a valid username.")
     sites = [("GitHub", f"https://github.com/{u}"), ("GitLab", f"https://gitlab.com/{u}"),
-             ("Dev.to", f"https://dev.to/{u}"), ("Telegram", f"https://t.me/{u}")]
+             ("Dev.to", f"https://dev.to/{u}"), ("npm", f"https://www.npmjs.com/~{u}")]
     out = []
     for name, url in sites:
         try:
@@ -246,12 +421,98 @@ def run_username(v):
             out.append({"field": name, "value": "Could not check"})
     return out
 
+def run_github(v):
+    u = v.strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", u):
+        raise ValueError("Please enter a valid GitHub username.")
+    try:
+        j = fetch_json(f"https://api.github.com/users/{quote(u)}",
+                       headers={"Accept": "application/vnd.github+json"})
+        return rows([("Username", j.get("login")), ("Name", j.get("name")), ("Type", j.get("type")),
+                     ("Public repos", j.get("public_repos")), ("Followers", j.get("followers")),
+                     ("Following", j.get("following")), ("Location", j.get("location")),
+                     ("Company", j.get("company")), ("Blog / website", j.get("blog")),
+                     ("Account created", (j.get("created_at") or "")[:10]),
+                     ("Profile", j.get("html_url"))])
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ValueError("GitHub user not found.")
+    except Exception:
+        pass
+    # API rate-limited: fall back to the public profile page
+    req = urllib.request.Request(f"https://github.com/{quote(u)}",
+                                 headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            page_html = r.read(400000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ValueError("GitHub user not found.")
+        raise ValueError("GitHub service is busy right now. Your money was refunded, please try again.")
+    title = re.search(r"<title>([^<]*)</title>", page_html)
+    desc = re.search(r'property="og:description" content="([^"]*)"', page_html)
+    name = ""
+    if title:
+        m = re.match(r"[^\(]*\(([^)]*)\)", html.unescape(title.group(1)))
+        name = m.group(1) if m else ""
+    repos = ""
+    if desc:
+        m = re.search(r"has ([0-9,]+) repositories", html.unescape(desc.group(1)))
+        repos = m.group(1) if m else ""
+    return rows([("Username", u), ("Name", name), ("Public repos", repos),
+                 ("Profile", f"https://github.com/{u}")])
+
+GST_STATES = {"01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh",
+              "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan",
+              "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh",
+              "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura",
+              "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand",
+              "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat",
+              "26": "Dadra & Nagar Haveli and Daman & Diu", "27": "Maharashtra", "29": "Karnataka",
+              "30": "Goa", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry",
+              "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh"}
+
+def run_gstin(v):
+    g = v.strip().upper().replace(" ", "")
+    if not re.fullmatch(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]", g):
+        raise ValueError("GSTIN format is not valid. It should look like 22AAAAA0000A1Z5.")
+    chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    total = 0
+    for i, ch in enumerate(g[:14]):
+        prod = chars.index(ch) * (1 if i % 2 == 0 else 2)
+        total += prod // 36 + prod % 36
+    check = chars[(36 - total % 36) % 36]
+    valid = check == g[14]
+    return rows([("GSTIN", g), ("Format", "Valid format"),
+                 ("Checksum", "Valid ✓" if valid else "Invalid ✗ — check the last character"),
+                 ("State code", g[:2]), ("State", GST_STATES.get(g[:2], "Unknown state code")),
+                 ("PAN part", g[2:12]), ("Entity code", g[12]),
+                 ("Note", "Format + checksum check only. For official status use the GST portal.")])
+
+def run_email(v):
+    e = v.strip().lower()
+    if not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", e):
+        raise ValueError("Please enter a valid email address.")
+    domain = e.split("@")[1]
+    mx = []
+    try:
+        j = fetch_json(f"https://dns.google/resolve?name={quote(domain)}&type=MX")
+        mx = [a.get("data", "") for a in j.get("Answer", [])]
+    except Exception:
+        pass
+    return rows([("Email", e), ("Format", "Valid format"), ("Domain", domain),
+                 ("MX records", ", ".join(mx) if mx else "None found"),
+                 ("Can receive mail", "Yes (MX found)" if mx else "Probably not (no MX record)")])
+
 RUNNERS = {"dns-lookup": run_dns, "whois": run_whois, "ip-info": run_ip, "ssl-check": run_ssl,
            "http-headers": run_headers, "ifsc-lookup": run_ifsc, "pin-lookup": run_pin,
-           "username-check": run_username}
+           "username-check": run_username, "reverse-dns": run_reverse_dns, "mac-vendor": run_mac,
+           "bin-lookup": run_bin, "country-info": run_country, "github-profile": run_github,
+           "gstin-check": run_gstin, "email-check": run_email}
 
 def is_private_host(host):
-    if host in ("localhost",) or host.endswith(".local"): return True
+    if host in ("localhost",) or host.endswith(".local"):
+        return True
     try:
         ip = ipaddress.ip_address(host)
         return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
@@ -268,12 +529,15 @@ def run_custom_api(api, value):
     key = api.get("key", "")
     if key:
         mode = api.get("auth", "header")
-        if mode == "bearer": headers["Authorization"] = "Bearer " + key
+        if mode == "bearer":
+            headers["Authorization"] = "Bearer " + key
         elif mode == "query":
             sep = "&" if "?" in url else "?"
             url = url + sep + quote(api.get("key_name") or "api_key") + "=" + quote(key)
-        else: headers[api.get("key_name") or "X-API-Key"] = key
-    req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0", "Accept": "application/json", **headers})
+        else:
+            headers[api.get("key_name") or "X-API-Key"] = key
+    req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0",
+                                               "Accept": "application/json", **headers})
     with urllib.request.urlopen(req, timeout=15) as r:
         body = r.read(200000).decode("utf-8", "replace")
     try:
@@ -282,66 +546,248 @@ def run_custom_api(api, value):
         return [{"field": "Response", "value": body[:2000]}], body[:5000]
     flat = []
     def walk(prefix, obj, depth=0):
-        if depth > 3 or len(flat) > 60: return
+        if depth > 3 or len(flat) > 60:
+            return
         if isinstance(obj, dict):
-            for k, val in obj.items(): walk(f"{prefix}{k}.", val, depth + 1) if isinstance(val, (dict, list)) else flat.append({"field": (prefix + k), "value": str(val)})
+            for k, val in obj.items():
+                walk(f"{prefix}{k}.", val, depth + 1) if isinstance(val, (dict, list)) \
+                    else flat.append({"field": (prefix + k), "value": str(val)})
         elif isinstance(obj, list):
-            for i, val in enumerate(obj[:20]): walk(f"{prefix}{i}.", val, depth + 1) if isinstance(val, (dict, list)) else flat.append({"field": f"{prefix}{i}", "value": str(val)})
+            for i, val in enumerate(obj[:20]):
+                walk(f"{prefix}{i}.", val, depth + 1) if isinstance(val, (dict, list)) \
+                    else flat.append({"field": f"{prefix}{i}", "value": str(val)})
         else:
             flat.append({"field": prefix.rstrip("."), "value": str(obj)})
     walk("", data)
     return flat or [{"field": "Response", "value": body[:2000]}], json.dumps(data, indent=2)[:8000]
 
-def all_tools(d):
-    tools = [dict(t) for t in BUILTIN_TOOLS]
+def tool_price(d, tool):
+    if tool["slug"] in d["tool_prices"]:
+        return int(d["tool_prices"][tool["slug"]])
+    return int(tool.get("price", 100))
+
+def all_tools(d, include_off=False):
+    tools = []
+    for t in BUILTIN_TOOLS:
+        x = dict(t)
+        x["price_paise"] = tool_price(d, x)
+        x["cat_slug"] = CAT_BY_NAME[x["cat"]]["slug"]
+        x["off"] = x["slug"] in d["tool_off"]
+        tools.append(x)
     for api in d["apis"]:
-        if api.get("enabled", True):
-            tools.append({"slug": "api-" + api["id"], "name": api["name"], "cat": api.get("cat", "Connected APIs"),
-                          "icon": "🔌", "desc": api.get("desc", "Connected API tool."),
-                          "input": api.get("input_label", "Input"), "plan": api.get("plan", "free")})
-    return [t for t in tools if t["slug"] not in d["tool_off"]]
+        cat = api.get("cat") if api.get("cat") in CAT_BY_NAME else "Business & Verification"
+        x = {"slug": "api-" + api["id"], "name": api["name"], "cat": cat,
+             "cat_slug": CAT_BY_NAME[cat]["slug"], "icon": "🔌",
+             "desc": api.get("desc", "Connected API tool."),
+             "input": api.get("input_label", "Input"), "plan": api.get("plan", "free"),
+             "price": int(api.get("price_paise", 200)), "off": not api.get("enabled", True)}
+        x["price_paise"] = tool_price(d, x)
+        tools.append(x)
+    return tools if include_off else [t for t in tools if not t["off"]]
+
+def find_user(d, uid):
+    return next((x for x in d["users"] if x["id"] == uid), None)
 
 CSS = """
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:#0b1020;color:#e8ecf8}
-a{color:#5eead4;text-decoration:none}header{position:sticky;top:0;background:rgba(11,16,32,.92);backdrop-filter:blur(8px);
-border-bottom:1px solid #223;padding:14px 20px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;z-index:5}
-.logo{font-weight:800;font-size:20px;color:#fff}.logo span{color:#f5c542}nav{margin-left:auto;display:flex;gap:14px;flex-wrap:wrap}
-.btn{background:#f5c542;color:#111;border:0;padding:10px 18px;border-radius:10px;font-weight:700;cursor:pointer;display:inline-block}
-.btn2{background:#1b2440;color:#e8ecf8;border:1px solid #334}main{max-width:1080px;margin:auto;padding:28px 18px 60px}
-.hero{text-align:center;padding:44px 10px}.hero h1{font-size:42px;margin:8px 0}.hero p{color:#aab4d4;font-size:18px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px;margin-top:20px}
-.card{background:#121a33;border:1px solid #22305a;border-radius:16px;padding:20px}.card h3{margin:8px 0}
-.card p{color:#aab4d4}.icon{font-size:30px}.cat{color:#5eead4;font-size:12px;text-transform:uppercase;letter-spacing:1px}
-input,select,textarea{width:100%;padding:12px;border-radius:10px;border:1px solid #334;background:#0e1530;color:#fff;margin:6px 0 14px}
-label{font-size:14px;color:#c6cee8}.box{max-width:440px;margin:30px auto;background:#121a33;border:1px solid #22305a;border-radius:16px;padding:26px}
-table{width:100%;border-collapse:collapse;margin-top:16px}td,th{border-bottom:1px solid #22305a;padding:9px;text-align:left;word-break:break-word}
-pre{background:#070b18;border:1px solid #22305a;border-radius:12px;padding:14px;overflow:auto;max-height:420px}
-.err{background:#3a1220;border:1px solid #7f1d3a;padding:12px;border-radius:10px}.ok{background:#0d2b22;border:1px solid #14532d;padding:12px;border-radius:10px}
-.price{font-size:36px;font-weight:800}footer{text-align:center;color:#7c87a8;padding:30px;border-top:1px solid #223}
-.search{max-width:520px;margin:10px auto}.small{font-size:13px;color:#93a0c4}h2{margin-top:38px}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Segoe UI',Roboto,Arial,sans-serif;background:#eef3fa;color:#14213d}
+a{color:#0b5ed7;text-decoration:none}h1,h2,h3{color:#0a1f44}
+header{position:sticky;top:0;z-index:20;background:#071633;color:#fff;box-shadow:0 2px 14px rgba(7,22,51,.25)}
+.hwrap{max-width:1160px;margin:auto;padding:13px 18px;display:flex;align-items:center;gap:18px}
+.logo{font-weight:800;font-size:21px;color:#fff;display:flex;align-items:center;gap:9px}
+.logo-badge{background:#1473ff;color:#fff;width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-size:18px}
+.logo span{color:#6db3ff}nav.main{margin-left:auto;display:flex;gap:20px;align-items:center}
+nav.main a{color:#dbe7fb;font-weight:600;font-size:15px}nav.main a:hover{color:#fff}
+.btn{background:#1473ff;color:#fff!important;border:0;padding:11px 20px;border-radius:11px;font-weight:700;cursor:pointer;display:inline-block;font-size:15px}
+.btn:hover{background:#0b5ed7}.btn2{background:#fff;color:#0a1f44!important;border:1.5px solid #c9d8f2}
+.btn-ghost{background:transparent;color:#dbe7fb!important;border:1.5px solid #33507f}
+.wallet-pill{background:#0d2b22;color:#4ade80;border:1px solid #166534;padding:7px 13px;border-radius:99px;font-weight:800;font-size:14px}
+.burger{background:transparent;border:0;color:#fff;font-size:26px;cursor:pointer;padding:4px 8px;margin-left:auto;display:none}
+.drawer{position:fixed;top:0;right:-300px;width:280px;height:100%;background:#071633;color:#fff;z-index:40;transition:right .25s;padding:22px;box-shadow:-6px 0 24px rgba(0,0,0,.35)}
+.drawer.open{right:0}.drawer a{display:block;color:#dbe7fb;padding:12px 4px;font-weight:600;border-bottom:1px solid #16305e}
+.drawer .btn{margin-top:14px;text-align:center}.drawer .close{float:right;background:none;border:0;color:#fff;font-size:24px;cursor:pointer}
+.overlay{position:fixed;inset:0;background:rgba(4,12,30,.55);z-index:35;display:none}.overlay.open{display:block}
+.hero{background:linear-gradient(160deg,#071633 0%,#0a2a5e 70%,#0d3a7d 100%);color:#fff;text-align:center;padding:64px 18px 56px}
+.hero h1{color:#fff;font-size:44px;margin:16px auto 12px;max-width:820px;line-height:1.15}
+.hero p{color:#bcd2f5;font-size:18px;max-width:680px;margin:0 auto 26px}
+.badge{display:inline-block;background:rgba(20,115,255,.18);border:1px solid #2f6fd6;color:#9cc6ff;padding:7px 16px;border-radius:99px;font-weight:700;font-size:14px}
+.hero .btn{padding:14px 28px;font-size:16px;margin:4px}.hero .btn2{background:transparent;color:#fff!important;border-color:#4a74b8}
+.chips{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:34px}
+.chip{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.22);color:#e6efff;padding:9px 16px;border-radius:99px;font-weight:700;font-size:14px}
+main{max-width:1160px;margin:auto;padding:36px 18px 64px}
+.sec-head{text-align:center;margin:26px 0 8px}.sec-head h2{font-size:30px;margin:6px 0}.sec-head p{color:#5a6b8c}
+.kicker{color:#1473ff;font-weight:800;text-transform:uppercase;letter-spacing:1.6px;font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:18px;margin-top:22px}
+.card{background:#fff;border:1px solid #dde7f5;border-radius:18px;padding:22px;box-shadow:0 3px 14px rgba(10,31,68,.06)}
+.card h3{margin:10px 0 6px;font-size:18px}.card p{color:#5a6b8c;line-height:1.5}
+.tile{width:52px;height:52px;border-radius:14px;background:#e3eeff;display:grid;place-items:center;font-size:26px}
+.price-pill{display:inline-block;background:#e6f7ec;color:#14804a;font-weight:800;padding:4px 12px;border-radius:99px;font-size:14px}
+.tool-top{display:flex;justify-content:space-between;align-items:flex-start}
+.cat{color:#1473ff;font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:1px}
+.cat-card{cursor:pointer}.cat-card:hover{border-color:#1473ff}.cat-card .count{color:#14804a;font-weight:800}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;margin-top:22px}
+.step-num{width:44px;height:44px;border-radius:50%;background:#1473ff;color:#fff;font-weight:800;font-size:19px;display:grid;place-items:center}
+.banner{background:#e6f7ec;border:1.5px solid #86d8a8;border-radius:16px;padding:18px 22px;margin-top:22px;color:#0d5c34;font-weight:600}
+.banner-blue{background:#e3eeff;border-color:#9cc6ff;color:#0a3a7d}
+details.faq{background:#fff;border:1px solid #dde7f5;border-radius:14px;padding:16px 20px;margin-top:12px}
+details.faq summary{font-weight:700;color:#0a1f44;cursor:pointer}details.faq p{color:#5a6b8c;line-height:1.6}
+input,select,textarea{width:100%;padding:12px;border-radius:11px;border:1.5px solid #c9d8f2;background:#fff;color:#14213d;margin:6px 0 14px;font-size:15px}
+label{font-size:14px;font-weight:600;color:#33456b}
+.box{max-width:460px;margin:34px auto;background:#fff;border:1px solid #dde7f5;border-radius:18px;padding:28px;box-shadow:0 6px 24px rgba(10,31,68,.08)}
+table{width:100%;border-collapse:collapse;margin-top:14px;background:#fff;border-radius:14px;overflow:hidden}
+td,th{border-bottom:1px solid #e4ecf8;padding:10px 12px;text-align:left;word-break:break-word;font-size:14px}
+th{background:#f2f7ff;color:#0a1f44}
+pre{background:#071633;color:#cfe3ff;border-radius:14px;padding:16px;overflow:auto;max-height:420px}
+.err{background:#fdecec;border:1.5px solid #f3b3b3;color:#8c1d1d;padding:13px 16px;border-radius:12px}
+.ok{background:#e6f7ec;border:1.5px solid #86d8a8;color:#0d5c34;padding:13px 16px;border-radius:12px}
+.small{font-size:13px;color:#5a6b8c}.search{max-width:540px;margin:16px auto;display:block}
+.balance{font-size:42px;font-weight:800;color:#0a1f44}
+.pill-ok{background:#e6f7ec;color:#14804a;padding:3px 11px;border-radius:99px;font-weight:800;font-size:13px}
+.pill-refund{background:#fff4e0;color:#9a6200;padding:3px 11px;border-radius:99px;font-weight:800;font-size:13px}
+.pill-pend{background:#e3eeff;color:#0b5ed7;padding:3px 11px;border-radius:99px;font-weight:800;font-size:13px}
+footer{background:#071633;color:#bcd2f5;margin-top:20px}
+.fwrap{max-width:1160px;margin:auto;padding:44px 18px 26px;display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:28px}
+footer h4{color:#fff;margin:0 0 12px}footer a{display:block;color:#bcd2f5;padding:5px 0}footer a:hover{color:#fff}
+.fbottom{border-top:1px solid #16305e;text-align:center;padding:16px;font-size:13px;color:#7f97bd}
+@media(max-width:820px){nav.main{display:none}.burger{display:block}.hero h1{font-size:32px}}
 """
 
-def page(title, body, user=None, settings=None):
-    s = settings or SEED["settings"]
-    nav = '<a href="/#tools">Tools</a><a href="/#plans">Plans</a>'
+def page(title, body, d=None, user=None, hero=""):
+    s = (d or SEED)["settings"]
+    me = find_user(d, user) if (d and user) else None
+    balance = fmt_money(me["wallet_paise"]) if me else ""
     if user:
-        nav += f'<a href="/app">Workspace</a><span class="small">{esc(user)}</span><a href="/logout">Logout</a>'
+        nav = (f'<a href="/">Home</a><a href="/services">Categories</a><a href="/#how">How It Works</a>'
+               f'<a href="/history">History</a><a class="wallet-pill" href="/wallet">👛 {balance}</a>'
+               f'<a href="/logout">Sign Out</a>')
+        drawer_links = (f'<a href="/">Home</a><a href="/services">Services Directory</a>'
+                        f'<a href="/history">Lookup History</a><a href="/wallet">Wallet ({balance})</a>'
+                        f'<a href="/logout">Sign Out</a>')
     else:
-        nav += '<a href="/login">Login</a><a class="btn" href="/signup">Start free</a>'
+        nav = ('<a href="/">Home</a><a href="/services">Categories</a><a href="/#how">How It Works</a>'
+               '<a href="/login">Sign In</a><a class="btn" href="/signup">Get Started</a>')
+        drawer_links = ('<a href="/">Home</a><a href="/services">Services Directory</a>'
+                        '<a href="/history">Lookup History</a><a href="/wallet">Wallet</a>'
+                        '<a href="/login">Sign In</a><a class="btn" href="/signup">Get Started</a>')
+    social = ""
+    if s.get("telegram"):
+        social += f'<a href="{esc(s["telegram"])}" target="_blank" rel="noopener">Telegram</a>'
+    if s.get("instagram"):
+        social += f'<a href="{esc(s["instagram"])}" target="_blank" rel="noopener">Instagram</a>'
+    name_parts = s["site_name"].split()
+    logo_name = esc(name_parts[0]) + (" <span>" + esc(" ".join(name_parts[1:])) + "</span>" if len(name_parts) > 1 else "")
+    cat_links = "".join(f'<a href="/category/{c["slug"]}">{c["icon"]} {esc(c["name"])}</a>' for c in CATEGORIES)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · {esc(s['site_name'])}</title>
+<meta name="description" content="{esc(s['site_name'])} — public information lookups with a simple prepaid wallet.">
 <style>{CSS}</style></head><body>
-<header><a class="logo" href="/">🔎 {esc(s['site_name'].split()[0])} <span>{esc(' '.join(s['site_name'].split()[1:]) or 'OSINT')}</span></a><nav>{nav}</nav></header>
-<main>{body}</main><footer>{esc(s['site_name'])} — public information tools. Support: {esc(s['support'])}<br>
-<span class="small">Use only for lawful research on public data.</span></footer></body></html>"""
+<header><div class="hwrap"><a class="logo" href="/"><span class="logo-badge">🔎</span>{logo_name}</a>
+<nav class="main">{nav}</nav>
+<button class="burger" onclick="toggleDrawer()" aria-label="Menu">☰</button></div></header>
+<div class="overlay" id="ov" onclick="toggleDrawer()"></div>
+<aside class="drawer" id="drawer"><button class="close" onclick="toggleDrawer()">✕</button>
+<div class="logo"><span class="logo-badge">🔎</span>{logo_name}</div>{drawer_links}{social}</aside>
+{hero}
+<main>{body}</main>
+<footer><div class="fwrap">
+<div><div class="logo"><span class="logo-badge">🔎</span>{logo_name}</div>
+<p class="small" style="color:#8fa8cc">Public information lookups with a simple prepaid wallet. Pay per lookup, automatic refund if there is no result.</p></div>
+<div><h4>Quick Links</h4><a href="/">Home</a><a href="/services">Services Directory</a>
+<a href="/#how">How It Works</a><a href="/wallet">Wallet</a><a href="/history">Lookup History</a></div>
+<div><h4>Categories</h4>{cat_links}</div>
+<div><h4>Legal &amp; Support</h4><a href="/terms">Terms of Use</a><a href="/privacy">Privacy Policy</a>
+<a href="/refund">Refund Policy</a>{social}<a href="/login">Sign In</a><a href="/signup">Create Account</a></div>
+</div><div class="fbottom">© {esc(s['site_name'])} — Use only for lawful research on public data. Support: {esc(s['support'])}</div></footer>
+<script>function toggleDrawer(){{document.getElementById('drawer').classList.toggle('open');
+document.getElementById('ov').classList.toggle('open')}}</script>
+</body></html>"""
 
-def tool_cards(tools):
-    return "".join(f"""<div class="card tool-card" data-name="{esc((t['name']+' '+t['cat']).lower())}">
-<div class="icon">{t['icon']}</div><div class="cat">{esc(t['cat'])}</div><h3>{esc(t['name'])}</h3>
-<p>{esc(t['desc'])}</p><a class="btn btn2" href="/app/tool/{esc(t['slug'])}">Open tool</a></div>""" for t in tools)
+def tool_card(t, user):
+    action = (f'<a class="btn" href="/app/tool/{esc(t["slug"])}">Run Lookup</a>' if user
+              else '<a class="btn" href="/login">Sign In to Run</a>')
+    return f"""<div class="card tool-card" data-name="{esc((t['name']+' '+t['cat']+' '+t['desc']).lower())}">
+<div class="tool-top"><div class="tile">{t['icon']}</div><span class="price-pill">{fmt_money(t['price_paise'])} / lookup</span></div>
+<div class="cat" style="margin-top:10px">{esc(t['cat'])}</div><h3>{esc(t['name'])}</h3>
+<p>{esc(t['desc'])}</p>{action}</div>"""
+
+def category_cards(tools):
+    out = ""
+    for c in CATEGORIES:
+        n = sum(1 for t in tools if t["cat_slug"] == c["slug"])
+        out += f"""<a class="card cat-card" href="/category/{c['slug']}" style="display:block;color:inherit">
+<div class="tile">{c['icon']}</div><h3>{esc(c['name'])}</h3><p>{esc(c['desc'])}</p>
+<span class="count">{n} tool{'s' if n != 1 else ''} →</span></a>"""
+    return out
+
+def home_body(d, user):
+    tools = all_tools(d)
+    bonus = fmt_money(welcome_bonus_paise(d))
+    hero = f"""<section class="hero"><span class="badge">⚡ Instant public-data reports · Auto-refund on no result</span>
+<h1>{esc(d['settings']['tagline'])}</h1>
+<p>Domain, IP, banking-code, postal and public-profile lookups in one place.
+Pay only per lookup from your wallet — if a lookup finds nothing, your money comes back automatically.</p>
+<p><a class="btn" href="/signup">Register &amp; Get {bonus} Bonus</a>
+<a class="btn btn2" href="/services">View Services</a></p>
+<div class="chips"><span class="chip">👥 {len(d['users'])} registered users</span>
+<span class="chip">🧰 {len(tools)} lookup modules</span>
+<span class="chip">🗂️ {len(CATEGORIES)} categories</span>
+<span class="chip">⚡ Instant reports</span>
+<span class="chip">↩️ Auto-refund on no result</span>
+<span class="chip">🎁 {bonus} welcome bonus</span></div></section>"""
+    faqs = [
+        ("How does billing work?",
+         "Every tool shows its price before you run it. When you run a lookup, that amount is deducted from your wallet balance. There is no subscription and no hidden charge."),
+        ("What if a lookup finds no result?",
+         "You get an automatic refund. If the lookup fails, the input is invalid, or no result is found, the full amount is returned to your wallet instantly and shown in your lookup history as refunded."),
+        ("How do I add money to my wallet?",
+         "Top-up is manual right now: pay by UPI using the details on the Wallet page, then submit the amount and your UPI reference (UTR) number there. The admin verifies the payment and credits your wallet. There is no automatic payment gateway yet, so credit can take some time."),
+        ("What is the welcome bonus?",
+         f"Every new account gets {bonus} free wallet credit on signup, so you can try the tools before adding any money."),
+        ("Where can I see my past lookups and charges?",
+         "Open Lookup History after signing in. It shows every lookup, what it cost, and whether it was refunded. The Wallet page shows all credits and debits."),
+        ("What kind of data do these tools use?",
+         "Only public data — DNS records, public registries, bank branch codes, postal data and public profiles. Please use the service only for lawful research."),
+    ]
+    faq_html = "".join(f'<details class="faq"><summary>{esc(q)}</summary><p>{esc(a)}</p></details>' for q, a in faqs)
+    body = f"""<div class="sec-head"><div class="kicker">Service Directory</div>
+<h2>Choose a category</h2><p>Pick a category to see its tools and per-lookup prices.</p></div>
+<div class="grid">{category_cards(tools)}</div>
+<div class="sec-head" id="how"><div class="kicker">How It Works</div><h2>Simple prepaid wallet</h2></div>
+<div class="steps">
+<div class="card"><div class="step-num">1</div><h3>Register &amp; get {bonus} credit</h3>
+<p>Create a free account and {bonus} welcome bonus is added to your wallet instantly. Try the tools right away.</p></div>
+<div class="card"><div class="step-num">2</div><h3>Top up your wallet</h3>
+<p>Add money by UPI and submit your payment reference on the Wallet page. The admin verifies it and credits your balance (manual approval, no payment gateway yet).</p></div>
+<div class="card"><div class="step-num">3</div><h3>Run lookups, get clean reports</h3>
+<p>Each lookup deducts its shown price and gives a structured result table with raw data. Your full history stays saved in your account.</p></div>
+</div>
+<div class="banner">↩️ <b>Auto-refund promise:</b> if a lookup fails or finds no result, the full amount is
+refunded to your wallet automatically — you only pay for results you actually get.</div>
+<div class="sec-head"><div class="kicker">FAQ</div><h2>Billing &amp; refund questions</h2></div>
+{faq_html}"""
+    return body, hero
+
+LEGAL = {
+    "terms": ("Terms of Use", [
+        "This service provides lookups of public information only, such as DNS records, public registries, bank branch codes, postal data and public profiles.",
+        "You agree to use the service only for lawful purposes and only on data you are allowed to research. Misuse can lead to account closure.",
+        "Lookups are charged per use from your prepaid wallet at the price shown before you run them. Prices can change; the price shown at the time of the lookup applies.",
+        "Results come from public sources and are provided as-is. We do not guarantee that third-party data is complete or up to date."]),
+    "privacy": ("Privacy Policy", [
+        "We store your account ID, name, hashed password, wallet balance, lookup history and wallet transactions so the service can work.",
+        "Passwords are stored only as secure hashes. API keys used by connected tools stay on the server and are never shown to users.",
+        "We do not sell your data. Lookup inputs are saved in your own history so you can see past charges and refunds.",
+        "For any privacy question, contact support from the footer links."]),
+    "refund": ("Refund Policy", [
+        "If a lookup fails, the input is invalid, or no result is found, the full lookup amount is refunded to your wallet automatically and instantly.",
+        "Successful lookups that return a result are not refundable.",
+        "Wallet top-ups are verified manually by the admin. If a payment cannot be verified, contact support with your UPI reference number.",
+        "Welcome bonus credit is for using lookups on this site and cannot be withdrawn as cash."]),
+}
 
 class H(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
+    def log_message(self, *a):
+        pass
+
     def send_html(self, body, code=200, headers=None):
         data = body.encode()
         self.send_response(code)
@@ -349,93 +795,212 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        for k, v in (headers or {}).items(): self.send_header(k, v)
-        self.end_headers(); self.wfile.write(data)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
     def send_json(self, obj, code=200):
         data = json.dumps(obj).encode()
-        self.send_response(code); self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-    def redirect(self, to, cookie=None):
-        self.send_response(303); self.send_header("Location", to)
-        if cookie: self.send_header("Set-Cookie", cookie)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        self.wfile.write(data)
+
+    def redirect(self, to, cookie=None):
+        self.send_response(303)
+        self.send_header("Location", to)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+
     def form(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
         if "application/json" in self.headers.get("Content-Type", ""):
-            try: return json.loads(raw or "{}")
-            except Exception: return {}
+            try:
+                return json.loads(raw or "{}")
+            except Exception:
+                return {}
         return {k: v[0] for k, v in parse_qs(raw).items()}
-    def user(self): return parse_cookie(self.headers.get("Cookie", ""), "user")
-    def admin(self): return parse_cookie(self.headers.get("Cookie", ""), "admin")
+
+    def user(self):
+        return parse_cookie(self.headers.get("Cookie", ""), "user")
+
+    def admin(self):
+        return parse_cookie(self.headers.get("Cookie", ""), "admin")
 
     def do_GET(self):
-        u = urlparse(self.path); path = u.path; q = {k: v[0] for k, v in parse_qs(u.query).items()}
-        with LOCK: d = load()
-        s = d["settings"]; user = self.user()
-        if path == "/healthz": return self.send_json({"ok": True, "site": s["site_name"]})
+        try:
+            self.handle_get()
+        except Exception as e:
+            print("GET error:", e, flush=True)
+            try:
+                self.send_html("<h1>Something went wrong</h1><p>Please try again in a moment.</p>", 503)
+            except Exception:
+                pass
+
+    def do_POST(self):
+        try:
+            self.handle_post()
+        except Exception as e:
+            print("POST error:", e, flush=True)
+            try:
+                self.send_json({"ok": False, "error": "Something went wrong. Please try again."}, 503)
+            except Exception:
+                pass
+
+    def handle_get(self):
+        u = urlparse(self.path)
+        path = u.path
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        with LOCK:
+            d = load()
+        user = self.user()
+        if user and not find_user(d, user):
+            user = None
+        if path == "/healthz":
+            return self.send_json({"ok": True, "site": d["settings"]["site_name"],
+                                   "tools": len(all_tools(d)), "users": len(d["users"])})
         if path == "/":
+            body, hero = home_body(d, user)
+            return self.send_html(page("Home", body, d, user, hero))
+        if path in ("/services", "/app"):
+            if path == "/app" and not user:
+                return self.redirect("/login")
             tools = all_tools(d)
-            cats = sorted(set(t["cat"] for t in tools))
-            body = f"""<section class="hero"><div class="cat">{len(tools)} public tools · {len(cats)} categories</div>
-<h1>{esc(s['tagline'])}</h1><p>Domain, network, banking-code and public-profile lookups —
-clean result tables and raw JSON, in one simple workspace.</p>
-<p><a class="btn" href="/signup">Create free account</a> <a class="btn btn2" href="/login">Login</a></p></section>
-<h2 id="tools">Tools</h2><div class="grid">{tool_cards(tools)}</div>
-<h2 id="plans">Plans</h2><div class="grid">
-<div class="card"><h3>Free</h3><div class="price">₹0</div><p>All public tools, result tables and JSON view.</p>
-<a class="btn btn2" href="/signup">Start free</a></div>
-<div class="card"><h3>Pro</h3><div class="price">{esc(s['pro_price'])}<span class="small">{esc(s['pro_period'])}</span></div>
-<p>Pro tools and connected APIs as they are added. Contact {esc(s['support'])} to upgrade.</p>
-<a class="btn" href="/signup">Join now</a></div></div>"""
-            return self.send_html(page("Home", body, user, s))
+            me = find_user(d, user) if user else None
+            bal = f'<p>Wallet balance: <span class="price-pill">👛 {fmt_money(me["wallet_paise"])}</span> <a href="/wallet">Add money</a></p>' if me else ""
+            body = f"""<div class="sec-head"><div class="kicker">Service Directory</div>
+<h2>All lookup services</h2><p>Choose a category, or search every tool below. Prices are per lookup.</p>{bal}</div>
+<div class="grid">{category_cards(tools)}</div>
+<input class="search" id="q" placeholder="Search tools..." oninput="filterTools()">
+<div class="grid" id="tools">{''.join(tool_card(t, user) for t in tools)}</div>
+<script>function filterTools(){{let q=document.getElementById('q').value.toLowerCase();
+document.querySelectorAll('.tool-card').forEach(c=>c.style.display=c.dataset.name.includes(q)?'':'none')}}</script>"""
+            return self.send_html(page("Services", body, d, user))
+        if path.startswith("/category/"):
+            cat = CAT_BY_SLUG.get(path.rsplit("/", 1)[1])
+            if not cat:
+                return self.send_html(page("Not found", "<h1>Category not found</h1>", d, user), 404)
+            tools = [t for t in all_tools(d) if t["cat_slug"] == cat["slug"]]
+            cards = "".join(tool_card(t, user) for t in tools) or \
+                '<div class="card"><p>No tools in this category right now.</p></div>'
+            body = f"""<p><a href="/services">← Back to all categories</a></p>
+<div class="tile">{cat['icon']}</div><h1>{esc(cat['name'])}</h1><p class="small">{esc(cat['desc'])}</p>
+<div class="grid">{cards}</div>"""
+            return self.send_html(page(cat["name"], body, d, user))
         if path in ("/login", "/signup"):
             signup = path == "/signup"
-            body = f"""<div class="box"><h2>{'Create account' if signup else 'Welcome back'}</h2>
+            bonus = fmt_money(welcome_bonus_paise(d))
+            body = f"""<div class="box"><h2>{'Create your account' if signup else 'Welcome back'}</h2>
+{f'<p class="banner">🎁 Sign up and get <b>{bonus} welcome bonus</b> in your wallet, free.</p>' if signup else ''}
 {f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
 <form method="post" action="{path}">
 {'<label>Your name<input name="name" required></label>' if signup else ''}
 <label>Email or mobile<input name="id" required></label>
 <label>Password<input type="password" name="password" required minlength="6"></label>
-<button class="btn" style="width:100%">{'Sign up' if signup else 'Login'}</button></form>
-<p class="small">{'Already have an account? <a href="/login">Login</a>' if signup else 'New here? <a href="/signup">Create account</a>'}</p></div>"""
-            return self.send_html(page("Signup" if signup else "Login", body, user, s))
+<button class="btn" style="width:100%">{'Sign up & get ' + bonus + ' bonus' if signup else 'Sign In'}</button></form>
+<p class="small">{'Already have an account? <a href="/login">Sign In</a>' if signup else 'New here? <a href="/signup">Create account & get ' + bonus + ' bonus</a>'}</p></div>"""
+            return self.send_html(page("Sign Up" if signup else "Sign In", body, d, user))
         if path == "/logout":
             return self.redirect("/", "user_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
-        if path == "/app":
-            if not user: return self.redirect("/login")
-            me = next((x for x in d["users"] if x["id"] == user), {})
-            body = f"""<h1>Workspace</h1><p class="small">Plan: <b>{esc(me.get('plan','free').title())}</b> ·
-Total lookups on site: {d['lookups']}</p>
-<input class="search" id="q" placeholder="Search tools..." oninput="filterTools()">
-<div class="grid" id="tools">{tool_cards(all_tools(d))}</div>
-<script>function filterTools(){{let q=document.getElementById('q').value.toLowerCase();
-document.querySelectorAll('.tool-card').forEach(c=>c.style.display=c.dataset.name.includes(q)?'':'none')}}</script>"""
-            return self.send_html(page("Workspace", body, user, s))
+        if path == "/wallet":
+            if not user:
+                return self.redirect("/login")
+            me = find_user(d, user)
+            s = d["settings"]
+            upi = (f'Pay to UPI ID: <b>{esc(s["upi_id"])}</b>' if s.get("upi_id")
+                   else f'Ask support ({esc(s["support"])}) for the UPI ID to pay to.')
+            txs = [t for t in reversed(d["transactions"]) if t["user"] == user][:50]
+            tx_rows = "".join(
+                f"<tr><td>{esc(t['time'])}</td><td>{esc(t['note'])}</td>"
+                f"<td>{'+' if t['amount'] >= 0 else ''}{fmt_money(t['amount'])}</td></tr>"
+                for t in txs) or '<tr><td colspan="3">No transactions yet</td></tr>'
+            reqs = [r for r in reversed(d["topup_requests"]) if r["user"] == user][:20]
+            req_rows = "".join(
+                f"<tr><td>{esc(r['time'])}</td><td>{fmt_money(r['amount'])}</td><td>{esc(r['utr'])}</td>"
+                f"<td><span class=\"{'pill-ok' if r['status']=='approved' else 'pill-refund' if r['status']=='rejected' else 'pill-pend'}\">"
+                f"{esc(r['status'].title())}</span></td></tr>"
+                for r in reqs) or '<tr><td colspan="4">No top-up requests yet</td></tr>'
+            body = f"""<h1>👛 My Wallet</h1>
+{f'<p class="ok">{esc(q["msg"])}</p>' if q.get("msg") else ''}
+<div class="card"><div class="small">Current balance</div>
+<div class="balance">{fmt_money(me['wallet_paise'])}</div>
+<p class="small">Lookups deduct from this balance. Failed or no-result lookups are refunded automatically.</p></div>
+<h2>Add money (UPI, manual approval)</h2>
+<div class="banner banner-blue">ℹ️ Top-up is <b>manual / admin-approved</b> right now — there is no automatic
+payment gateway yet. {upi} After paying, submit the amount and your UPI reference (UTR) number below.
+The admin verifies the payment and credits your wallet.</div>
+<form method="post" action="/wallet/topup" class="card" style="margin-top:18px">
+<label>Amount paid (₹)<input name="amount" type="number" min="1" step="1" required placeholder="100"></label>
+<label>UPI reference / UTR number<input name="utr" required placeholder="12-digit UTR from your UPI app"></label>
+<label>Note (optional)<input name="note" placeholder="Your UPI name / app"></label>
+<button class="btn">Submit top-up request</button></form>
+<h2>My top-up requests</h2>
+<table><tr><th>Time</th><th>Amount</th><th>UTR</th><th>Status</th></tr>{req_rows}</table>
+<h2>Wallet transactions</h2>
+<table><tr><th>Time</th><th>Details</th><th>Amount</th></tr>{tx_rows}</table>"""
+            return self.send_html(page("Wallet", body, d, user))
+        if path == "/history":
+            if not user:
+                return self.redirect("/login")
+            hist = [h for h in reversed(d["history"]) if h["user"] == user][:100]
+            def status_pill(h):
+                if h["status"] == "refunded":
+                    return '<span class="pill-refund">↩️ Refunded</span>'
+                return '<span class="pill-ok">✓ Success</span>'
+            rows_html = "".join(
+                f"<tr><td>{esc(h['time'])}</td><td><b>{esc(h['tool_name'])}</b><br>"
+                f"<span class='small'>{esc(h['input'])}</span></td>"
+                f"<td>{fmt_money(h['price']) if h['status'] != 'refunded' else fmt_money(0)}</td>"
+                f"<td>{status_pill(h)}</td></tr>"
+                for h in hist) or '<tr><td colspan="4">No lookups yet. <a href="/services">Browse services</a></td></tr>'
+            body = f"""<h1>🕘 Lookup History</h1>
+<p class="small">Every lookup, its charge, and automatic refunds for failed or no-result lookups.</p>
+<table><tr><th>Time</th><th>Lookup</th><th>Charged</th><th>Status</th></tr>{rows_html}</table>"""
+            return self.send_html(page("Lookup History", body, d, user))
         if path.startswith("/app/tool/"):
-            if not user: return self.redirect("/login")
+            if not user:
+                return self.redirect("/login")
             slug = path.rsplit("/", 1)[1]
             tool = next((t for t in all_tools(d) if t["slug"] == slug), None)
-            if not tool: return self.send_html(page("Not found", "<h1>Tool not found</h1>", user, s), 404)
-            body = f"""<p><a href="/app">← All tools</a></p><div class="icon">{tool['icon']}</div>
-<div class="cat">{esc(tool['cat'])}</div><h1>{esc(tool['name'])}</h1><p>{esc(tool['desc'])}</p>
+            if not tool:
+                return self.send_html(page("Not found", "<h1>Tool not found</h1>", d, user), 404)
+            me = find_user(d, user)
+            body = f"""<p><a href="/category/{tool['cat_slug']}">← Back to {esc(tool['cat'])}</a></p>
+<div class="card"><div class="tool-top"><div class="tile">{tool['icon']}</div>
+<span class="price-pill">{fmt_money(tool['price_paise'])} / lookup</span></div>
+<div class="cat" style="margin-top:10px">{esc(tool['cat'])}</div>
+<h1 style="margin:6px 0">{esc(tool['name'])}</h1><p class="small">{esc(tool['desc'])}</p>
+<p>Wallet balance: <b id="bal">{fmt_money(me['wallet_paise'])}</b> · <a href="/wallet">Add money</a></p>
 <label>{esc(tool['input'])}<input id="val" placeholder="{esc(tool['input'])}"></label>
-<button class="btn" onclick="run()">Search</button> <span id="msg" class="small"></span>
-<div id="out"></div>
+<button class="btn" id="runbtn" onclick="run()">Run Lookup · {fmt_money(tool['price_paise'])}</button>
+<span id="msg" class="small"></span>
+<p class="small">↩️ If this lookup fails or finds no result, {fmt_money(tool['price_paise'])} is refunded to your wallet automatically.</p>
+<div id="out"></div></div>
 <script>
 async function run(){{let v=document.getElementById('val').value.trim();let m=document.getElementById('msg');
-let o=document.getElementById('out');if(!v){{m.textContent='Please enter a value.';return}}
-m.textContent='Searching...';o.innerHTML='';
+let o=document.getElementById('out');let b=document.getElementById('runbtn');
+if(!v){{m.textContent='Please enter a value.';return}}
+b.disabled=true;m.textContent='Searching...';o.innerHTML='';
 try{{let r=await fetch('/api/run',{{method:'POST',headers:{{'Content-Type':'application/json'}},
 body:JSON.stringify({{slug:'{esc(slug)}',value:v}})}});let j=await r.json();m.textContent='';
+if(j.balance!==undefined)document.getElementById('bal').textContent=j.balance;
 if(!j.ok){{o.innerHTML='<p class="err">'+j.error+'</p>';return}}
-let h='<table><tr><th>Field</th><th>Value</th></tr>';
+let h='<p class="ok">✓ Result found. Charged '+j.charged+'. Balance: '+j.balance+'</p>';
+h+='<table><tr><th>Field</th><th>Value</th></tr>';
 j.rows.forEach(x=>{{h+='<tr><td>'+x.field+'</td><td>'+x.value+'</td></tr>'}});h+='</table>';
-if(j.raw)h+='<h3>Raw JSON</h3><pre>'+j.raw.replace(/</g,'&lt;')+'</pre>';o.innerHTML=h;
-}}catch(e){{m.textContent='Something went wrong. Try again.'}}}}
+if(j.raw)h+='<h3>Raw data</h3><pre>'+j.raw.replace(/</g,'&lt;')+'</pre>';o.innerHTML=h;
+}}catch(e){{m.textContent='Something went wrong. Try again.'}}b.disabled=false}}
 document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter')run()}});
 </script>"""
-            return self.send_html(page(tool["name"], body, user, s))
+            return self.send_html(page(tool["name"], body, d, user))
+        if path[1:] in LEGAL:
+            title, paras = LEGAL[path[1:]]
+            body = f"<h1>{title}</h1>" + "".join(f'<p style="line-height:1.7;color:#33456b">{esc(p)}</p>' for p in paras)
+            return self.send_html(page(title, body, d, user))
         if path == "/admin":
             if not self.admin():
                 body = f"""<div class="box"><h2>Admin login</h2>
@@ -443,152 +1008,306 @@ document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter
 <form method="post" action="/admin/login"><label>Admin ID<input name="id" required></label>
 <label>Password<input type="password" name="password" required></label>
 <button class="btn" style="width:100%">Login</button></form></div>"""
-                return self.send_html(page("Admin", body, None, s))
-            return self.send_html(page("Admin panel", self.admin_body(d, q), None, s))
+                return self.send_html(page("Admin", body, d, None))
+            return self.send_html(page("Admin panel", self.admin_body(d, q), d, None))
         if path == "/admin/logout":
             return self.redirect("/admin", "admin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
-        return self.send_html(page("Not found", "<h1>Page not found</h1>", user, s), 404)
+        return self.send_html(page("Not found", "<h1>Page not found</h1><p><a href='/'>Go home</a></p>", d, user), 404)
 
     def admin_body(self, d, q):
-        users = "".join(f"""<tr><td>{esc(x['name'])}</td><td>{esc(x['id'])}</td><td>{esc(x['plan'])}</td>
-<td><form method="post" action="/admin/user-plan"><input type="hidden" name="id" value="{esc(x['id'])}">
-<select name="plan"><option {'selected' if x['plan']=='free' else ''}>free</option>
-<option {'selected' if x['plan']=='pro' else ''}>pro</option></select>
-<button class="btn btn2">Save</button></form></td></tr>""" for x in d["users"]) or '<tr><td colspan="4">No users yet</td></tr>'
-        tools = ""
-        for t in BUILTIN_TOOLS:
-            off = t["slug"] in d["tool_off"]
-            tools += f"""<tr><td>{t['icon']} {esc(t['name'])}</td><td>{'Off' if off else 'On'}</td>
-<td><form method="post" action="/admin/tool-toggle"><input type="hidden" name="slug" value="{t['slug']}">
-<button class="btn btn2">{'Turn on' if off else 'Turn off'}</button></form></td></tr>"""
+        pending = [r for r in reversed(d["topup_requests"]) if r["status"] == "pending"]
+        topups = "".join(f"""<tr><td>{esc(r['time'])}</td><td>{esc(r['user'])}</td>
+<td>{fmt_money(r['amount'])}</td><td>{esc(r['utr'])}<br><span class="small">{esc(r.get('note',''))}</span></td>
+<td><form method="post" action="/admin/topup-decide" style="display:inline">
+<input type="hidden" name="id" value="{r['id']}"><button class="btn" name="decision" value="approved">Approve &amp; credit</button></form>
+<form method="post" action="/admin/topup-decide" style="display:inline">
+<input type="hidden" name="id" value="{r['id']}"><button class="btn btn2" name="decision" value="rejected">Reject</button></form></td></tr>"""
+                         for r in pending) or '<tr><td colspan="5">No pending top-up requests</td></tr>'
+        users = "".join(f"""<tr><td>{esc(x['name'])}</td><td>{esc(x['id'])}</td>
+<td><b>{fmt_money(x.get('wallet_paise', 0))}</b></td>
+<td><form method="post" action="/admin/wallet-adjust" style="display:flex;gap:6px">
+<input type="hidden" name="id" value="{esc(x['id'])}">
+<input name="amount" placeholder="+100 / -50" style="margin:0;width:110px" required>
+<input name="note" placeholder="Reason" style="margin:0;width:130px">
+<button class="btn btn2">Adjust</button></form></td></tr>"""
+                        for x in d["users"]) or '<tr><td colspan="4">No users yet</td></tr>'
+        tool_rows = ""
+        for t in all_tools(d, include_off=True):
+            tool_rows += f"""<tr><td>{t['icon']} <b>{esc(t['name'])}</b><br><span class="small">{esc(t['cat'])}</span></td>
+<td><input name="price_{esc(t['slug'])}" value="{t['price_paise'] / 100:g}" style="margin:0;width:90px"></td>
+<td>{'Off' if t['off'] else 'On'}</td>
+<td><button class="btn btn2" formaction="/admin/tool-toggle" name="slug" value="{esc(t['slug'])}" formmethod="post">
+{'Turn on' if t['off'] else 'Turn off'}</button></td></tr>"""
         apis = ""
         for a in d["apis"]:
             masked = ("••••" + a["key"][-4:]) if a.get("key") else "no key"
             apis += f"""<tr><td><b>{esc(a['name'])}</b><br><span class="small">{esc(a['url'])}</span></td>
-<td>{esc(a.get('cat',''))}</td><td>{masked}</td><td>{'On' if a.get('enabled',True) else 'Off'}</td>
+<td>{esc(a.get('cat',''))}</td><td>{masked}</td><td>{'On' if a.get('enabled', True) else 'Off'}</td>
 <td><form method="post" action="/admin/api-toggle" style="display:inline"><input type="hidden" name="id" value="{a['id']}">
-<button class="btn btn2">{'Off' if a.get('enabled',True) else 'On'}</button></form>
+<button class="btn btn2">{'Off' if a.get('enabled', True) else 'On'}</button></form>
 <form method="post" action="/admin/api-delete" style="display:inline"><input type="hidden" name="id" value="{a['id']}">
 <button class="btn btn2">Delete</button></form></td></tr>"""
-        if not apis: apis = '<tr><td colspan="5">No APIs connected yet. Add one below.</td></tr>'
+        if not apis:
+            apis = '<tr><td colspan="5">No APIs connected yet. Add one below.</td></tr>'
+        cat_options = "".join(f'<option>{esc(c["name"])}</option>' for c in CATEGORIES)
+        hist = "".join(f"<tr><td>{esc(h['time'])}</td><td>{esc(h['user'])}</td><td>{esc(h['tool_name'])}</td>"
+                       f"<td>{esc(h['input'])}</td><td>{fmt_money(h['price'])}</td><td>{esc(h['status'])}</td></tr>"
+                       for h in reversed(d["history"][-30:])) or '<tr><td colspan="6">No lookups yet</td></tr>'
         s = d["settings"]
-        return f"""<h1>Admin panel</h1><p class="small">{len(d['users'])} users · {len(d['apis'])} connected APIs ·
-{d['lookups']} lookups · <a href="/admin/logout">Logout</a></p>
+        total_wallet = sum(x.get("wallet_paise", 0) for x in d["users"])
+        return f"""<h1>Admin panel</h1>
+<p class="small">{len(d['users'])} users · wallet total {fmt_money(total_wallet)} ·
+{len(pending)} pending top-ups · {d['lookups']} successful lookups ·
+{len(d['apis'])} connected APIs · <a href="/admin/logout">Logout</a></p>
 {f'<p class="ok">{esc(q["msg"])}</p>' if q.get("msg") else ''}
+<h2>💰 Pending UPI top-up requests</h2>
+<p class="small">Check the UTR in your UPI app/bank first, then approve to credit the user's wallet.</p>
+<table><tr><th>Time</th><th>User</th><th>Amount</th><th>UTR / note</th><th>Decision</th></tr>{topups}</table>
+<h2>👥 Users &amp; wallets</h2>
+<p class="small">Adjust wallet: enter +100 to add ₹100 or -50 to remove ₹50, with a reason.</p>
+<table><tr><th>Name</th><th>ID</th><th>Wallet</th><th>Add / remove money</th></tr>{users}</table>
+<h2>🧰 Tool prices &amp; on/off</h2>
+<form method="post" action="/admin/tool-prices">
+<table><tr><th>Tool</th><th>Price (₹ / lookup)</th><th>Status</th><th></th></tr>{tool_rows}</table>
+<p><button class="btn">Save all prices</button></p></form>
 <h2>🔌 Connect an API (new tool)</h2>
 <p class="small">Paste the API URL with <b>{{input}}</b> where the user's value goes,
 for example <code>https://api.example.com/lookup?domain={{input}}</code>.
-The key is stored on the server only and never shown to users.</p>
+The key is stored on the server only, masked here, and never shown to users.</p>
 <form method="post" action="/admin/api-add"><div class="grid">
 <label>Tool name<input name="name" required placeholder="My Lookup Tool"></label>
-<label>Category<input name="cat" value="Connected APIs"></label>
+<label>Category<select name="cat">{cat_options}</select></label>
 <label>Input label<input name="input_label" value="Input" placeholder="Domain / code / number"></label>
-<label>Plan<select name="plan"><option>free</option><option>pro</option></select></label></div>
+<label>Price (₹ / lookup)<input name="price" value="2"></label></div>
 <label>API URL (use {{input}})<input name="url" required placeholder="https://api.example.com/lookup?q={{input}}"></label>
 <label>Description<input name="desc" placeholder="What this tool shows"></label>
 <div class="grid"><label>Key type<select name="auth"><option value="header">Header</option>
 <option value="bearer">Bearer token</option><option value="query">Query parameter</option><option value="none">No key</option></select></label>
 <label>Key name<input name="key_name" value="X-API-Key"></label>
-<label>API key<input name="key" placeholder="Paste key (hidden after save)"></label></div>
+<label>API key<input name="key" placeholder="Paste key (masked after save)"></label></div>
 <button class="btn">Connect API</button></form>
 <h2>Connected APIs</h2><table><tr><th>Tool / URL</th><th>Category</th><th>Key</th><th>Status</th><th></th></tr>{apis}</table>
-<h2>Built-in tools</h2><table><tr><th>Tool</th><th>Status</th><th></th></tr>{tools}</table>
-<h2>Users</h2><table><tr><th>Name</th><th>ID</th><th>Plan</th><th>Change</th></tr>{users}</table>
-<h2>Site settings</h2><form method="post" action="/admin/settings">
+<h2>🕘 Recent lookups</h2>
+<table><tr><th>Time</th><th>User</th><th>Tool</th><th>Input</th><th>Price</th><th>Status</th></tr>{hist}</table>
+<h2>⚙️ Site settings</h2><form method="post" action="/admin/settings">
 <label>Site name<input name="site_name" value="{esc(s['site_name'])}"></label>
-<label>Tagline<input name="tagline" value="{esc(s['tagline'])}"></label>
-<div class="grid"><label>Pro price<input name="pro_price" value="{esc(s['pro_price'])}"></label>
-<label>Pro period<input name="pro_period" value="{esc(s['pro_period'])}"></label>
-<label>Support<input name="support" value="{esc(s['support'])}"></label></div>
+<label>Tagline (hero heading)<input name="tagline" value="{esc(s['tagline'])}"></label>
+<div class="grid"><label>Welcome bonus (₹)<input name="welcome_bonus" value="{esc(s.get('welcome_bonus','10'))}"></label>
+<label>Your UPI ID (for top-ups)<input name="upi_id" value="{esc(s.get('upi_id',''))}" placeholder="yourname@upi"></label>
+<label>Support<input name="support" value="{esc(s['support'])}"></label>
+<label>Telegram link<input name="telegram" value="{esc(s.get('telegram',''))}"></label>
+<label>Instagram link<input name="instagram" value="{esc(s.get('instagram',''))}"></label></div>
 <button class="btn">Save settings</button></form>"""
 
-    def do_POST(self):
+    def handle_post(self):
         path = urlparse(self.path).path
         f = self.form()
         if path == "/api/run":
             user = self.user()
-            if not user: return self.send_json({"ok": False, "error": "Please login first."}, 401)
+            if not user:
+                return self.send_json({"ok": False, "error": "Please sign in first."}, 401)
             slug, value = str(f.get("slug", "")), str(f.get("value", ""))[:300]
-            with LOCK: d = load()
-            if slug in d["tool_off"]:
-                return self.send_json({"ok": False, "error": "This tool is off right now."})
+            # 1) check tool + balance, deduct first (atomic under lock)
+            with LOCK:
+                d = load()
+                me = find_user(d, user)
+                if not me:
+                    return self.send_json({"ok": False, "error": "Please sign in first."}, 401)
+                tool = next((t for t in all_tools(d) if t["slug"] == slug), None)
+                if not tool:
+                    return self.send_json({"ok": False, "error": "Tool not found or turned off."}, 404)
+                price = tool["price_paise"]
+                if me["wallet_paise"] < price:
+                    return self.send_json({"ok": False, "balance": fmt_money(me["wallet_paise"]),
+                        "error": f"Wallet balance is low. This lookup costs {fmt_money(price)} and your "
+                                 f"balance is {fmt_money(me['wallet_paise'])}. Please add money from the Wallet page."})
+                me["wallet_paise"] -= price
+                d["transactions"].append({"id": secrets.token_hex(4), "user": user, "amount": -price,
+                                          "type": "lookup", "note": f"Lookup: {tool['name']}",
+                                          "time": now_iso()})
+                save(d)
+                api = next((a for a in d["apis"] if "api-" + a["id"] == slug), None)
+            # 2) run the lookup
             try:
                 if slug in RUNNERS:
                     result = RUNNERS[slug](value)
+                    if not result:
+                        raise ValueError("No result found for this input.")
                     rows_out, raw = result, json.dumps(result, indent=2)
-                elif slug.startswith("api-"):
-                    api = next((a for a in d["apis"] if a["id"] == slug[4:] and a.get("enabled", True)), None)
-                    if not api: return self.send_json({"ok": False, "error": "Tool not found."}, 404)
-                    me = next((x for x in d["users"] if x["id"] == user), {})
-                    if api.get("plan") == "pro" and me.get("plan") != "pro":
-                        return self.send_json({"ok": False, "error": "This is a Pro tool. Please upgrade your plan."})
+                elif api is not None:
                     rows_out, raw = run_custom_api(api, value)
+                    if not rows_out:
+                        raise ValueError("No result found for this input.")
                 else:
-                    return self.send_json({"ok": False, "error": "Tool not found."}, 404)
-            except ValueError as e:
-                return self.send_json({"ok": False, "error": str(e)})
-            except Exception:
-                return self.send_json({"ok": False, "error": "Lookup failed. Check the value and try again."})
+                    raise ValueError("Tool not found.")
+            except Exception as e:
+                # 3) fail / no result -> automatic full refund + history
+                msg = str(e) if isinstance(e, ValueError) else "Lookup failed. Check the value and try again."
+                with LOCK:
+                    d = load()
+                    me = find_user(d, user)
+                    me["wallet_paise"] += price
+                    d["transactions"].append({"id": secrets.token_hex(4), "user": user, "amount": price,
+                                              "type": "refund",
+                                              "note": f"Auto-refund (no result): {tool['name']}",
+                                              "time": now_iso()})
+                    d["history"].append({"id": secrets.token_hex(4), "user": user, "tool": slug,
+                                         "tool_name": tool["name"], "input": value[:120],
+                                         "price": price, "status": "refunded", "time": now_iso()})
+                    d["history"] = d["history"][-2000:]
+                    d["transactions"] = d["transactions"][-5000:]
+                    save(d)
+                    balance = me["wallet_paise"]
+                return self.send_json({"ok": False, "refunded": True, "balance": fmt_money(balance),
+                                       "error": f"{msg} ↩️ {fmt_money(price)} refunded to your wallet. "
+                                                f"Balance: {fmt_money(balance)}"})
+            # 4) success -> history
             with LOCK:
-                d = load(); d["lookups"] += 1; save(d)
+                d = load()
+                d["lookups"] += 1
+                d["history"].append({"id": secrets.token_hex(4), "user": user, "tool": slug,
+                                     "tool_name": tool["name"], "input": value[:120],
+                                     "price": price, "status": "success", "time": now_iso()})
+                d["history"] = d["history"][-2000:]
+                d["transactions"] = d["transactions"][-5000:]
+                save(d)
+                balance = find_user(d, user)["wallet_paise"]
             safe = [{"field": esc(r["field"]), "value": esc(r["value"])} for r in rows_out]
-            return self.send_json({"ok": True, "rows": safe, "raw": raw})
+            return self.send_json({"ok": True, "rows": safe, "raw": raw,
+                                   "charged": fmt_money(price), "balance": fmt_money(balance)})
         if path == "/signup":
-            uid = str(f.get("id", "")).strip().lower(); pw = str(f.get("password", ""))
+            uid = str(f.get("id", "")).strip().lower()
+            pw = str(f.get("password", ""))
             name = str(f.get("name", "")).strip()[:60]
             if not uid or len(pw) < 6 or not name:
                 return self.redirect("/signup?err=" + quote("Fill all fields. Password must be 6+ characters."))
             with LOCK:
                 d = load()
-                if any(x["id"] == uid for x in d["users"]):
-                    return self.redirect("/signup?err=" + quote("Account already exists. Please login."))
+                if find_user(d, uid):
+                    return self.redirect("/signup?err=" + quote("Account already exists. Please sign in."))
                 salt, h = hash_pw(pw)
-                d["users"].append({"id": uid, "name": name, "salt": salt, "hash": h, "plan": "free"})
+                bonus = welcome_bonus_paise(d)
+                d["users"].append({"id": uid, "name": name, "salt": salt, "hash": h,
+                                   "plan": "free", "wallet_paise": bonus, "bonus_given": True})
+                d["transactions"].append({"id": secrets.token_hex(4), "user": uid, "amount": bonus,
+                                          "type": "bonus", "note": "Welcome bonus", "time": now_iso()})
                 save(d)
-            return self.redirect("/app", f"user_session={make_cookie(uid,'user')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+            return self.redirect("/wallet?msg=" + quote(f"Welcome! {fmt_money(bonus)} bonus added to your wallet."),
+                                 f"user_session={make_cookie(uid, 'user')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
         if path == "/login":
-            uid = str(f.get("id", "")).strip().lower(); pw = str(f.get("password", ""))
-            with LOCK: d = load()
-            me = next((x for x in d["users"] if x["id"] == uid), None)
+            uid = str(f.get("id", "")).strip().lower()
+            pw = str(f.get("password", ""))
+            with LOCK:
+                d = load()
+            me = find_user(d, uid)
             if not me or not hmac.compare_digest(hash_pw(pw, me["salt"])[1], me["hash"]):
                 return self.redirect("/login?err=" + quote("Wrong ID or password."))
-            return self.redirect("/app", f"user_session={make_cookie(uid,'user')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+            return self.redirect("/services",
+                                 f"user_session={make_cookie(uid, 'user')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+        if path == "/wallet/topup":
+            user = self.user()
+            if not user:
+                return self.redirect("/login")
+            amount = parse_rupees(f.get("amount", ""))
+            utr = str(f.get("utr", "")).strip()[:40]
+            if not amount or amount <= 0 or len(utr) < 6:
+                return self.redirect("/wallet?msg=" + quote("Enter a valid amount and your UPI reference (UTR) number."))
+            with LOCK:
+                d = load()
+                if any(r["utr"] == utr and r["status"] in ("pending", "approved")
+                       for r in d["topup_requests"]):
+                    return self.redirect("/wallet?msg=" + quote("This UTR is already submitted. Please wait for admin approval."))
+                d["topup_requests"].append({"id": secrets.token_hex(4), "user": user, "amount": amount,
+                                            "utr": utr, "note": str(f.get("note", ""))[:120],
+                                            "status": "pending", "time": now_iso()})
+                save(d)
+            return self.redirect("/wallet?msg=" + quote(
+                f"Top-up request of {fmt_money(amount)} submitted. Admin will verify your UPI payment and credit your wallet."))
         if path == "/admin/login":
-            if ADMIN_PASSWORD and str(f.get("id", "")) == ADMIN_USER and hmac.compare_digest(str(f.get("password", "")), ADMIN_PASSWORD):
-                return self.redirect("/admin", f"admin_session={make_cookie(ADMIN_USER,'admin')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+            if ADMIN_PASSWORD and str(f.get("id", "")) == ADMIN_USER and \
+                    hmac.compare_digest(str(f.get("password", "")), ADMIN_PASSWORD):
+                return self.redirect("/admin",
+                                     f"admin_session={make_cookie(ADMIN_USER, 'admin')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
             return self.redirect("/admin?err=" + quote("Wrong admin ID or password."))
         if path.startswith("/admin/"):
-            if not self.admin(): return self.redirect("/admin")
+            if not self.admin():
+                return self.redirect("/admin")
             with LOCK:
                 d = load()
                 if path == "/admin/api-add":
                     url = str(f.get("url", "")).strip()
                     if not url.startswith("https://") or "{input}" not in url:
                         return self.redirect("/admin?msg=" + quote("API URL must start with https:// and contain {input}"))
-                    d["apis"].append({"id": secrets.token_hex(4), "name": str(f.get("name", "API Tool"))[:60],
-                        "cat": str(f.get("cat", "Connected APIs"))[:40], "desc": str(f.get("desc", ""))[:160],
-                        "input_label": str(f.get("input_label", "Input"))[:60], "plan": f.get("plan", "free"),
-                        "url": url[:500], "auth": f.get("auth", "header"),
-                        "key_name": str(f.get("key_name", "X-API-Key"))[:60],
-                        "key": str(f.get("key", ""))[:500], "enabled": True})
-                    msg = "API connected. It is now a tool in the workspace."
+                    cat = f.get("cat") if f.get("cat") in CAT_BY_NAME else "Business & Verification"
+                    d["apis"].append({"id": secrets.token_hex(4),
+                                      "name": str(f.get("name", "API Tool"))[:60], "cat": cat,
+                                      "desc": str(f.get("desc", ""))[:160],
+                                      "input_label": str(f.get("input_label", "Input"))[:60],
+                                      "price_paise": parse_rupees(f.get("price", "2"), 200),
+                                      "url": url[:500], "auth": f.get("auth", "header"),
+                                      "key_name": str(f.get("key_name", "X-API-Key"))[:60],
+                                      "key": str(f.get("key", ""))[:500], "enabled": True})
+                    msg = "API connected. It is now a tool in the directory."
                 elif path == "/admin/api-toggle":
                     for a in d["apis"]:
-                        if a["id"] == f.get("id"): a["enabled"] = not a.get("enabled", True)
+                        if a["id"] == f.get("id"):
+                            a["enabled"] = not a.get("enabled", True)
                     msg = "API updated."
                 elif path == "/admin/api-delete":
-                    d["apis"] = [a for a in d["apis"] if a["id"] != f.get("id")]; msg = "API deleted."
+                    d["apis"] = [a for a in d["apis"] if a["id"] != f.get("id")]
+                    msg = "API deleted."
                 elif path == "/admin/tool-toggle":
-                    slug = f.get("slug")
-                    d["tool_off"] = [x for x in d["tool_off"] if x != slug] if slug in d["tool_off"] else d["tool_off"] + [slug]
+                    slug = str(f.get("slug", ""))
+                    if slug.startswith("api-"):
+                        for a in d["apis"]:
+                            if a["id"] == slug[4:]:
+                                a["enabled"] = not a.get("enabled", True)
+                    else:
+                        d["tool_off"] = [x for x in d["tool_off"] if x != slug] \
+                            if slug in d["tool_off"] else d["tool_off"] + [slug]
                     msg = "Tool updated."
-                elif path == "/admin/user-plan":
-                    for x in d["users"]:
-                        if x["id"] == f.get("id"): x["plan"] = f.get("plan", "free")
-                    msg = "User plan updated."
+                elif path == "/admin/tool-prices":
+                    for t in all_tools(d, include_off=True):
+                        v = parse_rupees(f.get("price_" + t["slug"], ""))
+                        if v is not None and v >= 0:
+                            d["tool_prices"][t["slug"]] = v
+                    msg = "Tool prices saved."
+                elif path == "/admin/wallet-adjust":
+                    amount = parse_rupees(str(f.get("amount", "")).replace("+", ""))
+                    target = find_user(d, str(f.get("id", "")))
+                    if target is None or amount is None or amount == 0:
+                        msg = "Enter a valid amount like +100 or -50."
+                    elif target["wallet_paise"] + amount < 0:
+                        msg = "That would make the wallet negative. Not done."
+                    else:
+                        target["wallet_paise"] += amount
+                        d["transactions"].append(
+                            {"id": secrets.token_hex(4), "user": target["id"], "amount": amount,
+                             "type": "admin", "note": "Admin adjustment: " +
+                             (str(f.get("note", "")).strip()[:80] or "wallet top-up"),
+                             "time": now_iso()})
+                        msg = f"Wallet updated. {target['id']} balance is now {fmt_money(target['wallet_paise'])}."
+                elif path == "/admin/topup-decide":
+                    req = next((r for r in d["topup_requests"] if r["id"] == f.get("id")), None)
+                    if not req or req["status"] != "pending":
+                        msg = "Request not found or already decided."
+                    elif f.get("decision") == "approved":
+                        req["status"] = "approved"
+                        target = find_user(d, req["user"])
+                        if target:
+                            target["wallet_paise"] += req["amount"]
+                            d["transactions"].append(
+                                {"id": secrets.token_hex(4), "user": req["user"],
+                                 "amount": req["amount"], "type": "topup",
+                                 "note": f"UPI top-up approved (UTR {req['utr']})", "time": now_iso()})
+                        msg = f"Top-up approved. {fmt_money(req['amount'])} credited to {req['user']}."
+                    else:
+                        req["status"] = "rejected"
+                        msg = "Top-up request rejected."
                 elif path == "/admin/settings":
                     for k in SEED["settings"]:
-                        if f.get(k): d["settings"][k] = str(f[k])[:120]
+                        if k in f:
+                            d["settings"][k] = str(f[k])[:200]
                     msg = "Settings saved."
                 else:
                     msg = "Unknown action."
