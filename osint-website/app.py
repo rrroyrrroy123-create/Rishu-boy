@@ -230,6 +230,14 @@ def parse_cookie(raw, role):
 def esc(s):
     return html.escape(str(s if s is not None else ""))
 
+def norm_path(path):
+    """'/admin/' ya '/Admin' type karne par Not Found na aaye: aakhir ka
+    slash hatao aur admin wale raste chhote aksharon mein milao."""
+    path = (path or "/").rstrip("/") or "/"
+    if path.lower().startswith("/admin"):
+        path = path.lower()
+    return path
+
 # ---------------- admin Telegram OTP ----------------
 def _otp_hash(cid, otp):
     return hmac.new(SECRET.encode(), f"{cid}:{otp}".encode(),
@@ -1343,7 +1351,7 @@ class H(BaseHTTPRequestHandler):
 
     def handle_get(self):
         u = urlparse(self.path)
-        path = u.path
+        path = norm_path(u.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         with LOCK:
             d = load()
@@ -1692,7 +1700,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                 len(new_data.get("users", [])), note)))
 
     def handle_post(self):
-        path = urlparse(self.path).path
+        path = norm_path(urlparse(self.path).path)
         if path in ("/admin/backup-now", "/admin/backup-restore"):
             if not self.admin():
                 return self.redirect("/admin")
