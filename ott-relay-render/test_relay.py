@@ -695,6 +695,151 @@ code, _ = relay.handle_store_backup_latest("fake-secret",
 check("store backup latest: pin na ho to 404", code == 404)
 relay._store_backup_hits = []; relay._store_latest_hits = []
 
+
+# ---- Storage channel backup: pin + index + purana delete + DM fallback ----
+os.environ["STORAGE_CHANNEL_ID"] = "-1005911173453"
+os.environ["ADMIN_OTP_RELAY_SECRET"] = "fake-secret"
+os.environ["OSINT_OTP_RELAY_SECRET"] = "test-osint-secret"
+relay._store_backup_hits = []; relay._store_latest_hits = []
+relay._osint_backup_hits = []; relay._osint_latest_hits = []
+_chan = {"msgs": {4: {"message_id": 4, "text": "storage test"}},
+         "pins": [4], "next": 100, "files": {}, "dm_calls": []}
+def _chan_call(bot, method, params):
+    chat_id = params.get("chat_id")
+    if method == "getFile":
+        return {"ok": True, "result": {
+            "file_path": "documents/" + params["file_id"]}}
+    if chat_id != -1005911173453:
+        _chan["dm_calls"].append((bot, method, chat_id))
+        raise AssertionError("channel mode mein DM call: %s" % method)
+    if method == "getChat":
+        top = _chan["pins"][-1] if _chan["pins"] else None
+        return {"ok": True, "result": {"id": chat_id,
+                "pinned_message": _chan["msgs"].get(top, {})}}
+    if method == "sendMessage":
+        _chan["next"] += 1
+        mid = _chan["next"]
+        _chan["msgs"][mid] = {"message_id": mid, "text": params["text"]}
+        return {"ok": True, "result": dict(_chan["msgs"][mid])}
+    if method == "editMessageText":
+        _chan["msgs"][params["message_id"]]["text"] = params["text"]
+        return {"ok": True, "result": True}
+    if method == "pinChatMessage":
+        if params["message_id"] in _chan["pins"]:
+            _chan["pins"].remove(params["message_id"])
+        _chan["pins"].append(params["message_id"])
+        return {"ok": True, "result": True}
+    if method == "unpinChatMessage":
+        if params["message_id"] in _chan["pins"]:
+            _chan["pins"].remove(params["message_id"])
+        return {"ok": True, "result": True}
+    if method == "deleteMessage":
+        _chan["msgs"].pop(params["message_id"], None)
+        if params["message_id"] in _chan["pins"]:
+            _chan["pins"].remove(params["message_id"])
+        return {"ok": True, "result": True}
+    if method == "getFile":
+        return {"ok": True, "result": {
+            "file_path": "documents/" + params["file_id"]}}
+    raise AssertionError(method)
+def _chan_doc(bot, fn, content, caption, chat_id=relay.ROY_CHAT_ID):
+    assert chat_id == -1005911173453, chat_id
+    _chan["next"] += 1
+    mid = _chan["next"]
+    file_id = "fid-%d" % mid
+    _chan["files"][file_id] = content
+    _chan["msgs"][mid] = {"message_id": mid, "caption": caption,
+        "document": {"file_id": file_id, "file_name": fn}}
+    return dict(_chan["msgs"][mid])
+class _FakeResp:
+    def __init__(self, data): self._data = data
+    def read(self, n=-1): return self._data
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+def _chan_urlopen(req, timeout=0):
+    file_id = req.full_url.rsplit("/", 1)[-1]
+    return _FakeResp(_chan["files"][file_id])
+_old_call, _old_doc = relay.telegram_call, relay.send_document
+_old_urlopen = relay.urllib.request.urlopen
+relay.telegram_call = _chan_call
+relay.send_document = _chan_doc
+relay.urllib.request.urlopen = _chan_urlopen
+os.environ["OTP_BOT_TOKEN"] = "x"; os.environ["ORDER_BOT_TOKEN"] = "y"
+try:
+    code, obj = relay.handle_store_backup("fake-secret", _store_body)
+    _index_id = _chan["pins"][-1]
+    _entries = relay._parse_storage_index(
+        _chan["msgs"][_index_id].get("text"))
+    check("storage channel: store backup channel gaya, pin+index top par, DM chhua nahi",
+          code == 200 and obj.get("destination") == "channel"
+          and obj.get("pinned") is True and not _chan["dm_calls"]
+          and _entries and "store" in _entries
+          and _entries["store"]["message_id"] == obj["message_id"])
+    _store_mid1 = obj["message_id"]
+    code, obj = relay.handle_osint_backup("test-osint-secret", _body2)
+    _entries = relay._parse_storage_index(
+        _chan["msgs"][_chan["pins"][-1]].get("text"))
+    check("storage channel: OSINT backup bhi channel, index mein dono entry",
+          code == 200 and obj.get("destination") == "channel"
+          and set(_entries) == {"store", "osint"})
+    _store_body2 = json.dumps({
+        "filename": "ott-market-backup-20261231-1930-IST.enc.json",
+        "content_b64": _b64.b64encode(b"store-v2").decode(),
+        "counts": {"products": 9, "orders": 4, "customers": 2, "promos": 2},
+        "meaningful": True}).encode()
+    code, obj = relay.handle_store_backup("fake-secret", _store_body2)
+    _entries = relay._parse_storage_index(
+        _chan["msgs"][_chan["pins"][-1]].get("text"))
+    check("storage channel: naya store backup pin, purana delete, OSINT entry safe",
+          code == 200 and _store_mid1 not in _chan["msgs"]
+          and _entries["store"]["message_id"] == obj["message_id"]
+          and "osint" in _entries)
+    code, obj = relay.handle_store_backup_latest("fake-secret")
+    check("storage channel restore: store latest index se mila (source=channel)",
+          code == 200 and obj.get("source") == "channel"
+          and _b64.b64decode(obj["content_b64"]) == b"store-v2")
+    code, obj = relay.handle_osint_backup_latest("test-osint-secret")
+    check("storage channel restore: OSINT latest index se mila (source=channel)",
+          code == 200 and obj.get("source") == "channel"
+          and _b64.b64decode(obj["content_b64"]) == b"enc-data")
+    # Index kho jaye to: pinned backup doc se store, warna DM fallback
+    _idx = _chan["pins"][-1]
+    _chan["msgs"].pop(_idx); _chan["pins"].remove(_idx)
+    relay._store_latest_hits = []
+    code, obj = relay.handle_store_backup_latest("fake-secret")
+    check("storage channel restore: index na ho to pinned backup doc se mila",
+          code == 200 and obj.get("source") == "channel"
+          and _b64.b64decode(obj["content_b64"]) == b"store-v2")
+    _old_dm = relay._fetch_pinned_backup
+    relay._fetch_pinned_backup = lambda: (
+        "rishu-osint-backup-20261231-0300-IST.enc.json", b"dm-osint")
+    relay._osint_latest_hits = []
+    code, obj = relay.handle_osint_backup_latest("test-osint-secret")
+    relay._fetch_pinned_backup = _old_dm
+    check("storage channel restore: channel na mile to DM pin fallback",
+          code == 200 and obj.get("source") == "dm"
+          and _b64.b64decode(obj["content_b64"]) == b"dm-osint")
+    _msgs_before = len(_chan["msgs"])
+    _empty_docs = []
+    code, obj = relay.handle_osint_backup(
+        "test-osint-secret", _body3,
+        send_fn=lambda fn, c, cap: _empty_docs.append(fn)
+        or {"message_id": 9999},
+        pin_fn=lambda mid: None)
+    check("storage channel: khali OSINT backup channel nahi gaya (DM, pin nahi)",
+          code == 200 and obj.get("destination") == "dm"
+          and obj.get("pinned") is False
+          and len(_chan["msgs"]) == _msgs_before and _empty_docs)
+finally:
+    relay.telegram_call = _old_call
+    relay.send_document = _old_doc
+    relay.urllib.request.urlopen = _old_urlopen
+    os.environ.pop("STORAGE_CHANNEL_ID", None)
+    os.environ.pop("OTP_BOT_TOKEN", None)
+    os.environ.pop("ORDER_BOT_TOKEN", None)
+    relay._store_backup_hits = []; relay._store_latest_hits = []
+    relay._osint_backup_hits = []; relay._osint_latest_hits = []
+
 # ---- Channel event logging (private storage channel ID) ----
 import contextlib as _ctx
 import io as _io

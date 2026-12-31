@@ -54,20 +54,28 @@ standalone banaya gaya hai. Kaam bilkul wahi hai:
    private DM mein "🔎 Rishu OSINT — Admin Login OTP: …" bhejta hai — kisi
    channel mein kabhi nahi. Set na ho to ye route band rehta hai.
    Wahi secret `POST /osint/backup` par bhi chalta hai: website encrypted
-   backup file bhejti hai, relay use @panalrishubot se sirf Roy ke private
-   DM mein document bhejta hai — caption fixed hai (website URL + date),
-   caller chat_id/caption nahi chun sakta, filename pattern bandha hai.
+   backup file bhejti hai, relay use @panalrishubot se Roy ke **private
+   storage channel** (`STORAGE_CHANNEL_ID` env; dono bot wahan admin,
+   post+pin rights) mein bhej kar PIN karta hai aur channel ke pinned
+   index message mein latest backup likh deta hai — caption fixed hai
+   (website URL + date), caller chat_id/caption nahi chun sakta, filename
+   pattern bandha hai. Channel set na ho to purana DM wala tareeka;
+   purana DM pin fallback ke roop mein chhua nahi jata. `GET
+   /osint/backup/latest` pehle channel index se, na mile to DM pin se
+   file wapas deta hai.
    Wahi secret `POST /osint/topup-bill` par bhi chalta hai: Rishu OSINT
    website wallet top-up (user, amount, UTR) bhejti hai, relay OTT MARKET
    jaisa bill @Ottmarketorderbot se sirf Roy ke DM mein Approve/Reject
    button ke saath bhejta hai (top-up id se dedupe). Roy button dabaye to
    Store backup: `ADMIN_OTP_RELAY_SECRET` se `POST /store/backup` par
    store encrypted db backup bhejta hai; relay use @Ottmarketorderbot se
-   sirf Roy ke private DM mein bhej kar PIN kar deta hai (admin-bot DM
-   mein OSINT backup pin hai, dono takrayein nahi isliye alag DM), purana
-   backup message delete ho jata hai. `GET /store/backup/latest` (wahi
-   secret) pinned file wapas deta hai taaki store redeploy ke baad
-   auto-restore kar sake. Seed/khali backup reject hota hai.
+   usi private storage channel mein bhej kar PIN + index update karta
+   hai, purana channel backup message delete ho jata hai (DM pin
+   fallback chhua nahi jata). `GET /store/backup/latest` (wahi secret)
+   pehle channel index se, na mile to DM pin se file wapas deta hai
+   taaki store redeploy ke baad auto-restore kar sake. Seed/khali
+   backup reject hota hai. Channel private rakho, dono bot admin rakho,
+   pinned index/backup ka pin mat hatao.
    decision secret ke saath website ke `POST /relay/topup-decide` par
    wapas jata hai aur bill message update ho jata hai; sirf Roy ka button
    chalta hai. Optional `OSINT_URL` (default Railway wala OSINT URL).)

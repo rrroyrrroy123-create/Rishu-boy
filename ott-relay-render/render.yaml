@@ -19,6 +19,10 @@ services:
         sync: false
       - key: OSINT_OTP_RELAY_SECRET
         sync: false
+      # Roy ka PRIVATE storage channel ID (dono bot admin, post+pin).
+      # Set ho to store+OSINT backup DM ki jagah wahan pin hote hain.
+      - key: STORAGE_CHANNEL_ID
+        sync: false
       - key: STORE_URL
         value: https://ott-market-store.onrender.com
       - key: PYTHON_VERSION

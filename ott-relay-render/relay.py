@@ -58,6 +58,11 @@ from zoneinfo import ZoneInfo
 # Optional: OSINT_URL -> Rishu OSINT website ka URL (decision wapas bhejne
 #   ke liye; set na ho to neeche wala default Railway URL chalega).
 # Optional: ROY_CHAT_ID, STATE_FILE, POLL_SECONDS, PORT (Render khud deta hai)
+# Optional: STORAGE_CHANNEL_ID -> Roy ka PRIVATE Telegram storage channel
+#   (dono bot wahan admin, post+pin rights). Set ho to store + OSINT
+#   encrypted backup DM ki jagah wahan jate hain, latest pin rehta hai aur
+#   purana channel backup delete ho jata hai. DM wala purana pin fallback
+#   ke roop mein chhua nahi jata. Set na ho to purana DM wala tareeka.
 OTP_BOT = "otp"
 ORDER_BOT = "order"
 _TOKEN_ENV = {OTP_BOT: "OTP_BOT_TOKEN", ORDER_BOT: "ORDER_BOT_TOKEN"}
@@ -237,7 +242,8 @@ def send_telegram(bot, text, chat_id=ROY_CHAT_ID, reply_to=None, buttons=None,
 
 
 def send_document(bot, filename, content, caption, chat_id=ROY_CHAT_ID):
-    """File (document) bhejo — sirf Roy ke private DM ke liye istemal hota hai.
+    """File (document) bhejo — Roy ke private DM ya private storage
+    channel ke liye hi istemal hota hai, public jagah kabhi nahi.
     Multipart body haath se banta hai (stdlib only). Token/content log nahi hota."""
     token = bot_token(bot)
     if not token:
@@ -1638,10 +1644,214 @@ def handle_osint_otp(header_secret, raw_body, send_fn=None, now=None):
     return 200, {"ok": True}
 
 
+
+# ---------- Private storage channel backups (store + OSINT) ----------
+# Channel mein ek samay par "sabse upar wala" pin ek hi hota hai aur
+# getChat pinned_message wahi deta hai, isliye dono backup alag-alag pin
+# karke restore nahi dhoondha ja sakta. Hal: har backup file channel mein
+# pin hoti hai, uske baad ek chhota INDEX message (admin bot ka) edit
+# hokar dobara pin hota hai jisme dono latest backup ke message_id +
+# file_id likhe hote hain. Restore pehle index se channel wala backup
+# leta hai, na mile to purane DM pin par gir jata hai (fallback).
+# Index hamesha OTP_BOT se padha/likha jata hai kyunki wahi uska malik
+# hai; file download usi bot se hota hai jisne file bheji thi (file_id
+# bot-specific hota hai). Channel ID sirf env se aata hai, code mein nahi.
+STORAGE_INDEX_MARKER = "RISHU_STORAGE_INDEX_V1"
+_backup_lock = threading.Lock()   # index read-modify-write ek-ek karke
+_BACKUP_NAME_RE = re.compile(
+    r"^rishu-osint-backup-\d{8}-\d{4}-IST\.enc\.json$")
+_STORE_BACKUP_NAME_RE = re.compile(
+    r"^ott-market-backup-\d{8}-\d{4}-IST\.enc\.json$")
+_BACKUP_KIND_LABEL = {"store": "OTT MARKET store", "osint": "Rishu OSINT"}
+
+
+def storage_channel_id():
+    """STORAGE_CHANNEL_ID env se private channel ID, warna 0 (DM mode)."""
+    try:
+        channel_id = int((os.environ.get("STORAGE_CHANNEL_ID") or "").strip())
+    except ValueError:
+        return 0
+    return channel_id if channel_id < 0 else 0
+
+
+def _storage_index_text(entries):
+    lines = ["\U0001F510 Rishu Storage \u2014 Latest Encrypted Backups",
+             "Ye message PIN hai \u2014 pin mat hatana, edit/delete mat karna.",
+             "Auto-restore isi index se latest backup dhoondhta hai.", ""]
+    for kind in ("store", "osint"):
+        entry = entries.get(kind) or {}
+        if entry.get("filename"):
+            lines.append("%s: %s" % (_BACKUP_KIND_LABEL[kind],
+                                     entry["filename"]))
+        else:
+            lines.append("%s: abhi channel backup nahi aaya"
+                         % _BACKUP_KIND_LABEL[kind])
+    lines += ["", "Neeche wali line system ke liye hai, chhedo mat:",
+              STORAGE_INDEX_MARKER + " " + json.dumps(
+                  entries, sort_keys=True, separators=(",", ":"))]
+    return "\n".join(lines)
+
+
+def _parse_storage_index(text):
+    """Index message ke text se entries dict, warna None."""
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if line.startswith(STORAGE_INDEX_MARKER + " "):
+            try:
+                entries = json.loads(line[len(STORAGE_INDEX_MARKER) + 1:])
+            except Exception:
+                return None
+            if not isinstance(entries, dict):
+                return None
+            clean = {}
+            for kind in ("store", "osint"):
+                entry = entries.get(kind)
+                if isinstance(entry, dict) and entry.get("file_id") \
+                        and entry.get("filename"):
+                    clean[kind] = {
+                        "message_id": entry.get("message_id"),
+                        "file_id": str(entry["file_id"]),
+                        "filename": str(entry["filename"])}
+            return clean
+    return None
+
+
+def _channel_pinned(channel_id):
+    chat = telegram_call(OTP_BOT, "getChat",
+                         {"chat_id": channel_id}).get("result") or {}
+    return chat.get("pinned_message") or {}
+
+
+def _read_storage_index(channel_id):
+    """(index_message_id, entries). Index na mile to (None, {})."""
+    pinned = _channel_pinned(channel_id)
+    entries = _parse_storage_index(pinned.get("text"))
+    if entries is None:
+        return None, {}
+    return pinned.get("message_id"), entries
+
+
+def _write_storage_index(channel_id, index_message_id, entries):
+    """Index banao/edit karo aur sabse upar pin karo. Index id wapas.
+    Pehle se pinned message ko dobara pin karne se wo upar nahi aata
+    (live test mein dekha), isliye edit ke baad unpin + pin hota hai."""
+    text = _storage_index_text(entries)
+    if index_message_id:
+        try:
+            telegram_call(OTP_BOT, "editMessageText", {
+                "chat_id": channel_id, "message_id": index_message_id,
+                "text": text})
+        except RuntimeError as err:
+            if "not modified" not in str(err):
+                raise
+        try:
+            telegram_call(OTP_BOT, "unpinChatMessage", {
+                "chat_id": channel_id, "message_id": index_message_id})
+        except Exception:
+            pass    # pin na bhi ho to neeche pin try hoga hi
+    else:
+        result = send_telegram(OTP_BOT, text, chat_id=channel_id)
+        index_message_id = (result or {}).get("message_id")
+        if not index_message_id:
+            raise RuntimeError("storage index send failed")
+    telegram_call(OTP_BOT, "pinChatMessage", {
+        "chat_id": channel_id, "message_id": index_message_id,
+        "disable_notification": True})
+    return index_message_id
+
+
+def _download_backup_file(bot, file_id, filename, name_re, max_bytes):
+    """file_id se encrypted backup download karo. (filename, bytes)/None."""
+    if not file_id or not name_re.match(str(filename or "")):
+        return None
+    info = telegram_call(bot, "getFile",
+                         {"file_id": file_id}).get("result") or {}
+    file_path = str(info.get("file_path", ""))
+    if not file_path or ".." in file_path:
+        return None
+    token = bot_token(bot)
+    req = urllib.request.Request(
+        "https://api.telegram.org/file/bot%s/%s" % (token, file_path))
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        content = resp.read(max_bytes + 1)
+    if not content or len(content) > max_bytes:
+        return None
+    return str(filename), content
+
+
+def _fetch_channel_backup(kind, bot, name_re, max_bytes):
+    """Storage channel ke pinned index se latest backup, warna None.
+    Index kho gaya ho lekin pinned message khud is kind ka backup ho to
+    wahi le lo. Galti par exception upar jata hai, caller DM fallback
+    leta hai."""
+    channel_id = storage_channel_id()
+    if not channel_id:
+        return None
+    pinned = _channel_pinned(channel_id)
+    entries = _parse_storage_index(pinned.get("text"))
+    if entries and kind in entries:
+        entry = entries[kind]
+        return _download_backup_file(bot, entry["file_id"],
+                                     entry["filename"], name_re, max_bytes)
+    doc = pinned.get("document") or {}
+    return _download_backup_file(bot, doc.get("file_id"),
+                                 doc.get("file_name"), name_re, max_bytes)
+
+
+def _send_backup_to_channel(kind, bot, filename, content, caption):
+    """Backup private storage channel mein bhejo, pin karo, index update
+    karo, purana channel backup delete karo. DM pin chhua nahi jata.
+    Wapas dict: message_id, pinned, destination. Send fail ho to
+    exception; pin/index fail ho to pinned=False (caller dobara try
+    karega, purana index/achha backup safe rahega)."""
+    channel_id = storage_channel_id()
+    with _backup_lock:
+        try:
+            index_message_id, entries = _read_storage_index(channel_id)
+        except Exception as err:
+            print("%s backup index read failed err=%s"
+                  % (kind, type(err).__name__), flush=True)
+            index_message_id, entries = None, {}
+        old_entry = entries.get(kind) or {}
+        result = send_document(bot, filename, content, caption,
+                               chat_id=channel_id)
+        message_id = (result or {}).get("message_id")
+        file_id = ((result or {}).get("document") or {}).get("file_id")
+        print("%s backup sent to storage channel bytes=%d"
+              % (kind, len(content)), flush=True)
+        if not message_id or not file_id:
+            return {"message_id": message_id, "pinned": False,
+                    "destination": "channel-noindex"}
+        try:
+            telegram_call(bot, "pinChatMessage", {
+                "chat_id": channel_id, "message_id": message_id,
+                "disable_notification": True})
+            entries[kind] = {"message_id": message_id, "file_id": file_id,
+                             "filename": filename}
+            _write_storage_index(channel_id, index_message_id, entries)
+        except Exception as err:
+            print("%s backup channel pin/index failed err=%s"
+                  % (kind, type(err).__name__), flush=True)
+            return {"message_id": message_id, "pinned": False,
+                    "destination": "channel-noindex"}
+        old_message_id = old_entry.get("message_id")
+        if old_message_id and old_message_id != message_id:
+            try:
+                telegram_call(bot, "deleteMessage", {
+                    "chat_id": channel_id, "message_id": old_message_id})
+            except Exception as err:
+                print("%s backup old channel delete failed err=%s"
+                      % (kind, type(err).__name__), flush=True)
+        return {"message_id": message_id, "pinned": True,
+                "destination": "channel"}
+
+
 # ---------- Rishu OSINT encrypted backup (inbound, secret-protected) ----------
 # Website roz (aur admin "Backup now" par) encrypted backup file yahan
-# bhejti hai; hum use @panalrishubot se sirf Roy ke private DM mein
-# document bhej dete hain — kisi channel/group mein kabhi nahi. Caller
+# bhejti hai; hum use @panalrishubot se Roy ke private storage channel
+# (STORAGE_CHANNEL_ID) mein bhej kar pin + index update karte hain.
+# Channel set na ho, ya khali DB ka backup ho, to purana DM wala tareeka.
+# Caller
 # chat_id/caption nahi chun sakta: destination aur caption yahin fixed
 # hain, filename bhi sakht pattern se bandha hai. File ka content yahan
 # decrypt nahi hota (key sirf website ke env mein hai) aur log nahi hota.
@@ -1649,12 +1859,10 @@ OSINT_BACKUP_MAX = 10            # ek ghante mein zyada se zyada itne backup
 OSINT_BACKUP_WINDOW = 3600
 OSINT_BACKUP_MAX_BYTES = 15 * 1024 * 1024
 _osint_backup_hits = []          # timestamps, sirf memory mein
-_BACKUP_NAME_RE = re.compile(
-    r"^rishu-osint-backup-\d{8}-\d{4}-IST\.enc\.json$")
 
 
 def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None,
-                        pin_fn=None):
+                        pin_fn=None, channel_fn=None):
     """POST /osint/backup ka core. Wapas (http_code, dict)."""
     global _osint_backup_hits
     now = time.time() if now is None else now
@@ -1690,6 +1898,23 @@ def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None,
                "encrypted hain. Restore: website ke Admin panel → Backup & "
                "Restore → ye file upload karo." % (
                    stamp[0:4], stamp[4:6], stamp[6:8], stamp[9:11], stamp[11:13]))
+    if storage_channel_id() and users_count != 0 \
+            and (channel_fn is not None or send_fn is None):
+        # Storage channel mode: pin + index wahi hoga, DM pin fallback
+        # ke roop mein chhua nahi jayega.
+        try:
+            sent = (channel_fn or (lambda fn, c, cap:
+                    _send_backup_to_channel("osint", OTP_BOT, fn, c, cap)))(
+                        filename, content,
+                        caption + "\n\U0001F4CC Private storage channel "
+                        "mein hai \u2014 pin mat hatana.")
+        except Exception as err:
+            print("osint backup channel send failed err=%s"
+                  % type(err).__name__, flush=True)
+            return 502, {"ok": False, "error": "telegram send failed"}
+        return 200, {"ok": True, "message_id": sent.get("message_id"),
+                     "pinned": sent.get("pinned") is True,
+                     "destination": sent.get("destination", "channel")}
     try:
         result = (send_fn or (lambda fn, c, cap: send_document(
             OTP_BOT, fn, c, cap)))(filename, content, caption)
@@ -1714,7 +1939,8 @@ def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None,
         except Exception as err:
             print("osint backup pin failed err=%s" % type(err).__name__,
                   flush=True)
-    return 200, {"ok": True, "message_id": message_id, "pinned": pinned}
+    return 200, {"ok": True, "message_id": message_id, "pinned": pinned,
+                 "destination": "dm"}
 
 
 OSINT_LATEST_MAX = 10            # ek ghante mein itni baar latest manga ja sakta hai
@@ -1746,6 +1972,24 @@ def _fetch_pinned_backup():
     return filename, content
 
 
+def _fetch_osint_backup_latest():
+    """Pehle storage channel index, na mile to purana DM pin (fallback).
+    Wapas (filename, content, source) ya None."""
+    try:
+        found = _fetch_channel_backup("osint", OTP_BOT, _BACKUP_NAME_RE,
+                                      OSINT_BACKUP_MAX_BYTES)
+    except Exception as err:
+        print("osint backup channel fetch failed err=%s, DM fallback"
+              % type(err).__name__, flush=True)
+        found = None
+    if found:
+        return found[0], found[1], "channel"
+    found = _fetch_pinned_backup()
+    if found:
+        return found[0], found[1], "dm"
+    return None
+
+
 def handle_osint_backup_latest(header_secret, fetch_fn=None, now=None):
     """GET /osint/backup/latest ka core: sirf sahi secret par pinned
     encrypted backup wapas. Website DB khali hone par auto-restore ke
@@ -1764,35 +2008,34 @@ def handle_osint_backup_latest(header_secret, fetch_fn=None, now=None):
             return 429, {"ok": False, "error": "too many requests, wait a bit"}
         _osint_latest_hits.append(now)
     try:
-        found = (fetch_fn or _fetch_pinned_backup)()
+        found = (fetch_fn or _fetch_osint_backup_latest)()
     except Exception as err:
         print("osint backup latest failed err=%s" % type(err).__name__,
               flush=True)
         return 502, {"ok": False, "error": "telegram fetch failed"}
     if not found:
         return 404, {"ok": False, "error": "no pinned backup yet"}
-    filename, content = found
-    print("osint backup latest served bytes=%d" % len(content), flush=True)
-    return 200, {"ok": True, "filename": filename,
+    filename, content = found[0], found[1]
+    source = found[2] if len(found) > 2 else "dm"
+    print("osint backup latest served source=%s bytes=%d"
+          % (source, len(content)), flush=True)
+    return 200, {"ok": True, "filename": filename, "source": source,
                  "content_b64": base64.b64encode(content).decode()}
 
 
 # ---------- OTT MARKET store encrypted backup (inbound, secret-protected) ----------
 # Store har badlav ke baad encrypted db backup yahan bhejta hai; hum use
-# order bot (@Ottmarketorderbot) se sirf Roy ke private DM mein document
-# bhej kar PIN kar dete hain. Admin-bot DM mein OSINT backup pin hai —
-# ek chat mein ek hi pinned message rehta hai, isliye store backup alag
-# (order-bot) DM mein pin hota hai taaki dono ek dusre ko na dabayein.
-# Naya pin lagne par purana backup message delete ho jata hai, DM saaf
-# rehta hai. Content yahan decrypt nahi hota (key sirf store ke env
+# order bot (@Ottmarketorderbot) se Roy ke private storage channel
+# (STORAGE_CHANNEL_ID) mein bhej kar PIN + index update karte hain,
+# purana channel backup delete ho jata hai. Channel set na ho to purana
+# order-bot DM pin wala tareeka. DM wala purana pin fallback ke roop
+# mein chhua nahi jata. Content yahan decrypt nahi hota (key store env
 # SESSION_SECRET se banti hai) aur log nahi hota. Caller chat_id/caption
 # nahi chun sakta: destination/caption fixed, filename pattern bandha hai.
 STORE_BACKUP_MAX = 120           # ek ghante mein zyada se zyada itne backup
 STORE_BACKUP_WINDOW = 3600
 STORE_BACKUP_MAX_BYTES = 15 * 1024 * 1024
 _store_backup_hits = []          # timestamps, sirf memory mein
-_STORE_BACKUP_NAME_RE = re.compile(
-    r"^ott-market-backup-\d{8}-\d{4}-IST\.enc\.json$")
 
 
 def _pinned_store_backup():
@@ -1809,7 +2052,8 @@ def _pinned_store_backup():
 
 
 def handle_store_backup(header_secret, raw_body, send_fn=None, now=None,
-                        pin_fn=None, delete_fn=None, pinned_fn=None):
+                        pin_fn=None, delete_fn=None, pinned_fn=None,
+                        channel_fn=None):
     """POST /store/backup ka core. Wapas (http_code, dict)."""
     global _store_backup_hits
     now = time.time() if now is None else now
@@ -1857,6 +2101,20 @@ def handle_store_backup(header_secret, raw_body, send_fn=None, now=None,
                % (stamp[0:4], stamp[4:6], stamp[6:8], stamp[9:11],
                   stamp[11:13], _count("products"), _count("orders"),
                   _count("customers"), _count("promos")))
+    if storage_channel_id() and (channel_fn is not None or send_fn is None):
+        # Storage channel mode: pin + index + purana channel backup
+        # delete wahi hoga; DM pin fallback chhua nahi jayega.
+        try:
+            sent = (channel_fn or (lambda fn, c, cap:
+                    _send_backup_to_channel("store", ORDER_BOT, fn, c, cap)))(
+                        filename, content, caption)
+        except Exception as err:
+            print("store backup channel send failed err=%s"
+                  % type(err).__name__, flush=True)
+            return 502, {"ok": False, "error": "telegram send failed"}
+        return 200, {"ok": True, "message_id": sent.get("message_id"),
+                     "pinned": sent.get("pinned") is True,
+                     "destination": sent.get("destination", "channel")}
     # Purana pinned backup yaad rakho: naya pin lagte hi use delete kar
     # denge taaki DM mein backup files ka dher na lage.
     old_message_id = None
@@ -1891,7 +2149,8 @@ def handle_store_backup(header_secret, raw_body, send_fn=None, now=None,
         except Exception as err:
             print("store backup old delete failed err=%s"
                   % type(err).__name__, flush=True)
-    return 200, {"ok": True, "message_id": message_id, "pinned": pinned}
+    return 200, {"ok": True, "message_id": message_id, "pinned": pinned,
+                 "destination": "dm"}
 
 
 STORE_LATEST_MAX = 20            # ek ghante mein itni baar latest manga ja sakta hai
@@ -1923,6 +2182,25 @@ def _fetch_pinned_store_backup():
     return filename, content
 
 
+def _fetch_store_backup_latest():
+    """Pehle storage channel index, na mile to purana DM pin (fallback).
+    Wapas (filename, content, source) ya None."""
+    try:
+        found = _fetch_channel_backup("store", ORDER_BOT,
+                                      _STORE_BACKUP_NAME_RE,
+                                      STORE_BACKUP_MAX_BYTES)
+    except Exception as err:
+        print("store backup channel fetch failed err=%s, DM fallback"
+              % type(err).__name__, flush=True)
+        found = None
+    if found:
+        return found[0], found[1], "channel"
+    found = _fetch_pinned_store_backup()
+    if found:
+        return found[0], found[1], "dm"
+    return None
+
+
 def handle_store_backup_latest(header_secret, fetch_fn=None, now=None):
     """GET /store/backup/latest ka core: sirf sahi relay secret par pinned
     encrypted backup wapas. Store redeploy ke baad seed db mile to isi se
@@ -1941,16 +2219,18 @@ def handle_store_backup_latest(header_secret, fetch_fn=None, now=None):
             return 429, {"ok": False, "error": "too many requests, wait a bit"}
         _store_latest_hits.append(now)
     try:
-        found = (fetch_fn or _fetch_pinned_store_backup)()
+        found = (fetch_fn or _fetch_store_backup_latest)()
     except Exception as err:
         print("store backup latest failed err=%s" % type(err).__name__,
               flush=True)
         return 502, {"ok": False, "error": "telegram fetch failed"}
     if not found:
         return 404, {"ok": False, "error": "no pinned backup yet"}
-    filename, content = found
-    print("store backup latest served bytes=%d" % len(content), flush=True)
-    return 200, {"ok": True, "filename": filename,
+    filename, content = found[0], found[1]
+    source = found[2] if len(found) > 2 else "dm"
+    print("store backup latest served source=%s bytes=%d"
+          % (source, len(content)), flush=True)
+    return 200, {"ok": True, "filename": filename, "source": source,
                  "content_b64": base64.b64encode(content).decode()}
 
 
