@@ -18,7 +18,7 @@ CLASSES = ["9", "10", "11", "12"]
 SUBJECTS = ["Maths", "Science", "English", "Hindi", "Social Science", "Physics", "Chemistry", "Biology", "Other"]
 
 SEED = {
-    "students": [], "videos": [], "lives": [], "notes": [], "attempts": [],
+    "students": [], "videos": [], "lives": [], "notes": [], "attempts": [], "comments": [],
     "tests": [
         {"id": "t1", "title": "Class 10 Maths - Sample Test", "cls": "10", "subject": "Maths", "questions": [
             {"q": "2 + 2 x 3 = ?", "options": ["8", "12", "6", "10"], "answer": 0},
@@ -74,6 +74,17 @@ def yt_id(url):
     return m.group(1) if m else (url.strip() if re.fullmatch(r"[A-Za-z0-9_-]{6,20}", (url or "").strip()) else "")
 
 def esc(x): return html.escape(str(x or ""), quote=True)
+
+BAD_WORDS = ["gali", "bc", "mc", "bhosdi", "madarchod", "behenchod", "chutiya", "randi", "harami", "kutta", "sala", "fuck", "shit", "bitch"]
+def clean_comment(text):
+    t = " ".join((text or "").split())[:300]
+    low = t.lower()
+    for w in BAD_WORDS:
+        if re.search(r"\b" + re.escape(w) + r"\b", low):
+            return ""
+    if len(re.findall(r"https?://", low)) > 1:
+        return ""
+    return t
 
 CSS = """*{box-sizing:border-box}body{font-family:system-ui,Arial,sans-serif;margin:0;background:#f4f6fb;color:#16213a}
 header{background:linear-gradient(135deg,#1a237e,#283593);color:#fff;padding:16px}header h1{margin:0;font-size:26px}
@@ -156,7 +167,7 @@ class H(BaseHTTPRequestHandler):
         d = load()
         if path == "/":
             cards = "".join(f'<a class="cls" href="/class/{c}">Class {c}</a>' for c in CLASSES)
-            recent = "".join(self.video_card(v) for v in d["videos"][-3:][::-1]) or "<p>Abhi koi video nahi hai. Admin jald add karega.</p>"
+            recent = "".join(self.video_card(v, d, user, role) for v in d["videos"][-3:][::-1]) or "<p>Abhi koi video nahi hai. Admin jald add karega.</p>"
             admin_link = '<p><a class="btn" href="/admin">Admin Panel</a></p>' if role == "admin" else ""
             return self.send_html(page("Home", f"""<div class="card"><h2>Namaste, {esc(user)} 👋</h2>
             <p>Apni class chuno aur padhai shuru karo.</p>{admin_link}<div class="grid">{cards}</div></div>
@@ -165,14 +176,14 @@ class H(BaseHTTPRequestHandler):
             cls = path.split("/")[2]
             if cls not in CLASSES: return self.redirect("/")
             vids = [v for v in d["videos"] if v["cls"] == cls]
-            body = "".join(self.video_card(v) for v in vids[::-1]) or "<p>Is class ke video abhi nahi aaye hain.</p>"
+            body = "".join(self.video_card(v, d, user, role) for v in vids[::-1]) or "<p>Is class ke video abhi nahi aaye hain.</p>"
             return self.send_html(page(f"Class {cls}", f'<div class="card"><h2>Class {cls} Videos</h2>{body}</div>', user))
         if path == "/live":
             items = ""
             for l in d["lives"][::-1]:
                 yid = yt_id(l["link"])
                 join = f'<iframe src="https://www.youtube-nocookie.com/embed/{esc(yid)}" allowfullscreen></iframe>' if yid else f'<a class="btn" href="{esc(l["link"])}" target="_blank" rel="noopener">Live Join Karo</a>'
-                items += f'<div class="card"><span class="tag">🔴 LIVE</span><span class="tag">Class {esc(l["cls"])}</span><h3>{esc(l["title"])}</h3><p>{esc(l.get("when",""))}</p>{join}</div>'
+                items += f'<div class="card"><span class="tag">🔴 LIVE</span><span class="tag">Class {esc(l["cls"])}</span><h3>{esc(l["title"])}</h3><p>{esc(l.get("when",""))}</p>{join}{self.comments_html(d, l["id"], user, role)}</div>'
             return self.send_html(page("Live", items or '<div class="card"><h2>Live Class</h2><p>Abhi koi live class nahi hai. Time par yahan dikhegi.</p></div>', user))
         if path == "/tests":
             items = "".join(f'<div class="card"><span class="tag">Class {esc(t["cls"])}</span><span class="tag">{esc(t["subject"])}</span><h3>{esc(t["title"])}</h3><p>{len(t["questions"])} sawal</p><a class="btn" href="/test/{esc(t["id"])}">Test Do</a></div>' for t in d["tests"][::-1])
@@ -199,10 +210,26 @@ class H(BaseHTTPRequestHandler):
             return self.send_html(page("Admin Panel", self.admin_html(d, q), user))
         return self.send_html(page("404", '<div class="card">Page nahi mila. <a href="/">Home</a></div>', user), 404)
 
-    def video_card(self, v):
+    def comments_html(self, d, item_id, user, role):
+        cs = [c for c in d.get("comments", []) if c["item"] == item_id][-50:]
+        rows = ""
+        for c in cs:
+            when = time.strftime("%d %b %I:%M %p", time.localtime(c.get("at", 0)))
+            dele = ""
+            if role == "admin":
+                dele = f'<form method="post" action="/admin/delete-comment" style="display:inline"><input type="hidden" name="id" value="{esc(c["id"])}"><button class="btn2">Delete</button></form>'
+            rows += f'<p style="margin:8px 0"><b>{esc(c["name"])}</b> <small>{when}</small> {dele}<br>{esc(c["text"])}</p>'
+        return f"""<div style="background:#f4f6fb;border-radius:12px;padding:12px;margin-top:10px">
+        <b>💬 Class Chat ({len(cs)})</b>{rows or '<p><small>Abhi koi message nahi. Pehla message tum karo!</small></p>'}
+        <form method="post" action="/comment"><input type="hidden" name="item" value="{esc(item_id)}">
+        <input name="text" placeholder="Apna sawal ya message likho..." maxlength="300" required>
+        <button>Bhejo</button></form><small>Gali/spam wala message nahi jayega.</small></div>"""
+
+    def video_card(self, v, d=None, user=None, role=None):
         yid = yt_id(v["link"])
         player = f'<iframe src="https://www.youtube-nocookie.com/embed/{esc(yid)}" allowfullscreen loading="lazy"></iframe>' if yid else ""
-        return f'<div style="margin:14px 0"><span class="tag">Class {esc(v["cls"])}</span><span class="tag">{esc(v["subject"])}</span><h3>{esc(v["title"])}</h3>{player}</div>'
+        chat = self.comments_html(d, v["id"], user, role) if d is not None else ""
+        return f'<div style="margin:14px 0"><span class="tag">Class {esc(v["cls"])}</span><span class="tag">{esc(v["subject"])}</span><h3>{esc(v["title"])}</h3>{player}{chat}</div>'
 
     def admin_html(self, d, q):
         msg = '<p class="ok">Ho gaya ✅</p>' if q.get("ok") else ""
@@ -212,6 +239,11 @@ class H(BaseHTTPRequestHandler):
             rows = "".join(f'<p>{esc(x["title"])} (Class {esc(x["cls"])}) <form method="post" action="/admin/delete" style="display:inline"><input type="hidden" name="kind" value="{key}"><input type="hidden" name="id" value="{esc(x["id"])}"><button class="btn2">Delete</button></form></p>' for x in d[key])
             return f"<h4>{label}</h4>{rows or '<p><small>Kuch nahi hai.</small></p>'}"
         students = "".join(f'<p>{esc(s["name"])} — {esc(s["id"])} — Class {esc(s["cls"])}</p>' for s in d["students"]) or "<p><small>Abhi koi student nahi.</small></p>"
+        live_rec = "".join(
+            f'<p>{esc(l["title"])} <form method="post" action="/admin/live-to-video" style="display:inline">'
+            f'<input type="hidden" name="id" value="{esc(l["id"])}">'
+            f'<select name="subject" style="width:auto">{sub_opts}</select>'
+            f'<button class="btn2">Recording Video Mein Daalo</button></form></p>' for l in d["lives"])
         return f"""{msg}<div class="card"><h2>Admin Panel</h2><p>Yahan se video, live class, test, notes add karo.</p></div>
         <div class="card"><h3>🎬 Video Add Karo</h3><p><small>YouTube par video <b>Unlisted</b> upload karke uska link yahan dalo. Sirf login wale students dekhenge.</small></p>
         <form method="post" action="/admin/video"><input name="title" placeholder="Video ka naam" required>
@@ -220,7 +252,7 @@ class H(BaseHTTPRequestHandler):
         <div class="card"><h3>🔴 Live Class Add Karo</h3>
         <form method="post" action="/admin/live"><input name="title" placeholder="Live class ka naam" required>
         <select name="cls">{cls_opts}</select><input name="when" placeholder="Time, jaise: Aaj shaam 7 baje">
-        <input name="link" placeholder="YouTube Live link" required><button>Live Add</button></form>{lst("lives","Live Classes")}</div>
+        <input name="link" placeholder="YouTube Live link" required><button>Live Add</button></form>{lst("lives","Live Classes")}<p><small>Live khatm ho jaye to recording ko Video section mein bhejo:</small></p>{live_rec}</div>
         <div class="card"><h3>📝 Test Add Karo</h3><p><small>Har line mein ek sawal is format mein:<br>
         Sawal | Option1 | Option2 | Option3 | Option4 | Sahi option number (1-4)<br>
         Example: 2+2=? | 3 | 4 | 5 | 6 | 2</small></p>
@@ -273,8 +305,28 @@ class H(BaseHTTPRequestHandler):
                 d["attempts"].append({"user": user, "title": t["title"], "score": score, "total": len(t["questions"]), "at": int(time.time())})
                 save(d)
                 return self.send_html(page("Result", f'<div class="card"><h2>Result: {score}/{len(t["questions"])} 🎉</h2>{detail}<a class="btn" href="/tests">Saare Tests</a></div>', user))
+            if path == "/comment":
+                text = clean_comment(f.get("text", ""))
+                item = (f.get("item") or "")[:40]
+                valid = any(x["id"] == item for x in d["videos"] + d["lives"])
+                if text and valid:
+                    d.setdefault("comments", []).append({"id": secrets.token_hex(4), "item": item,
+                        "name": user, "text": text, "at": int(time.time())})
+                    save(d)
+                return self.redirect(self.headers.get("Referer") or "/")
             if role != "admin":
                 return self.redirect("/")
+            if path == "/admin/delete-comment":
+                d["comments"] = [c for c in d.get("comments", []) if c["id"] != f.get("id")]
+                save(d); return self.redirect(self.headers.get("Referer") or "/admin")
+            if path == "/admin/live-to-video":
+                live = next((x for x in d["lives"] if x["id"] == f.get("id")), None)
+                if live:
+                    d["videos"].append({"id": secrets.token_hex(4), "title": live["title"] + " (Recording)",
+                        "cls": live["cls"], "subject": f.get("subject", "Other"), "link": live["link"]})
+                    d["lives"] = [x for x in d["lives"] if x["id"] != live["id"]]
+                    save(d)
+                return self.redirect("/admin?ok=1")
             nid = secrets.token_hex(4)
             if path == "/admin/video" and yt_id(f.get("link", "")):
                 d["videos"].append({"id": nid, "title": f["title"][:120], "cls": f.get("cls", "9"), "subject": f.get("subject", "Other"), "link": f["link"].strip()})
