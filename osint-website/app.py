@@ -104,6 +104,7 @@ BUILTIN_TOOLS = [
 SEED = {
     "users": [], "apis": [], "tool_off": [], "lookups": 0, "backup_meta": {},
     "tool_prices": {}, "transactions": [], "history": [], "topup_requests": [],
+    "admin_logins": [],
     "settings": {"site_name": "Rishu OSINT",
                  "tagline": "Public information lookups, one simple wallet.",
                  "support": "@rishudark", "telegram": "https://t.me/rishudark",
@@ -283,6 +284,23 @@ def _new_admin_challenge():
         return None
     return cid
 
+
+def record_admin_login(method, ip):
+    """Admin login ka record rakho (date/time IST + tareeka + IP), taaki
+    admin panel mein dikhe kab login hua. Password/OTP kabhi record nahi
+    hota. Record fail ho jaye to login nahi rukta."""
+    try:
+        entry = {"time_ist": datetime.now(IST).strftime("%d %b %Y, %I:%M %p IST"),
+                 "time": now_iso(), "method": method, "ip": str(ip or "")[:64]}
+        with LOCK:
+            d = load()
+            d.setdefault("admin_logins", []).append(entry)
+            d["admin_logins"] = d["admin_logins"][-100:]
+            save(d)
+        print("admin login success method=%s time=%s"
+              % (method, entry["time_ist"]), flush=True)
+    except Exception as e:
+        print("admin login record failed:", type(e).__name__, flush=True)
 
 # ---------------- wallet top-up bill (order bot) + decision ----------------
 # User top-up submit kare to OTT MARKET jaisa bill ott-relay ke through
@@ -1479,14 +1497,11 @@ document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter
             return self.send_html(page(title, body, d, user))
         if path == "/admin":
             if not self.admin():
-                otp_note = ('<p class="small">Password sahi hone par Telegram par '
-                            '6-digit OTP aayega. OTP dalne ke baad hi login hoga.</p>'
-                            if OTP_RELAY_SECRET else "")
                 body = f"""<div class="box"><h2>Admin login</h2>
 {f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
 <form method="post" action="/admin/login"><label>Admin ID<input name="id" required></label>
 <label>Password<input type="password" name="password" required></label>
-<button class="btn" style="width:100%">Login</button></form>{otp_note}</div>"""
+<button class="btn" style="width:100%">Login</button></form></div>"""
                 return self.send_html(page("Admin", body, d, None))
             return self.send_html(page("Admin panel", self.admin_body(d, q), d, None))
         if path == "/admin/otp":
@@ -1552,6 +1567,11 @@ pattern="[0-9]{{6}}" maxlength="6" required autofocus></label>
                        for h in reversed(d["history"][-30:])) or '<tr><td colspan="6">No lookups yet</td></tr>'
         s = d["settings"]
         total_wallet = sum(x.get("wallet_paise", 0) for x in d["users"])
+        admin_login_rows = "".join(
+            f"<tr><td>{esc(x.get('time_ist') or x.get('time',''))}</td>"
+            f"<td>{esc(x.get('method',''))}</td><td>{esc(x.get('ip',''))}</td></tr>"
+            for x in reversed((d.get("admin_logins") or [])[-20:])) or \
+            '<tr><td colspan="3">Abhi tak koi admin login record nahi hai.</td></tr>'
         return f"""<h1>Admin panel</h1>
 <p class="small">{len(d['users'])} users · wallet total {fmt_money(total_wallet)} ·
 {len(pending)} pending top-ups · {d['lookups']} successful lookups ·
@@ -1595,6 +1615,9 @@ The key is stored on the server only, masked here, and never shown to users.</p>
 <label>Telegram link<input name="telegram" value="{esc(s.get('telegram',''))}"></label>
 <label>Instagram link<input name="instagram" value="{esc(s.get('instagram',''))}"></label></div>
 <button class="btn">Save settings</button></form>
+<h2>🛡️ Admin login record</h2>
+<p class="small">Har successful admin login yahan date/time (IST) ke saath record hota hai.</p>
+<table><tr><th>Date / Time (IST)</th><th>Tareeka</th><th>IP</th></tr>{admin_login_rows}</table>
 <h2>🔐 Backup &amp; Restore</h2>
 <div class="card">
 <p class="small">Roz subah <b>3:00 AM IST</b> poora data (users, wallet, lookups,
@@ -1858,7 +1881,8 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
             if not OTP_RELAY_SECRET:
                 # OTP setup abhi nahi hua: purana password-only login,
                 # taaki admin lock na ho. Secret set hote hi OTP lazmi hai.
-                print("admin login: OTP not configured, password-only", flush=True)
+                record_admin_login("password (OTP setup nahi tha)",
+                                   self.client_ip())
                 return self.redirect("/admin",
                                      self.admin_session_cookie())
             cid = _new_admin_challenge()
@@ -1876,6 +1900,8 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
             otp = re.sub(r"\s", "", str(f.get("otp", "")))
             if hmac.compare_digest(_otp_hash(cid, otp), ch["hash"]):
                 _admin_challenges.pop(cid, None)
+                record_admin_login("password + Telegram OTP",
+                                   self.client_ip())
                 return self.redirect("/admin",
                                      self.admin_session_cookie())
             ch["tries"] += 1
