@@ -25,6 +25,14 @@ Public information lookup service with a prepaid wallet. Python stdlib only
 - UPI top-up is **manual / admin-approved** (no payment gateway yet): user
   pays to the admin's UPI ID, submits amount + UTR on the Wallet page, admin
   verifies and approves/rejects in `/admin`
+- Top-up submit hote hi OTT MARKET jaisa bill ott-relay ke through
+  @Ottmarketorderbot se Roy ke private DM mein jata hai (website naam
+  Rishu OSINT, user naam/email, amount, UTR, IST time) Approve/Reject
+  button ke saath. Button dabne par relay secret ke saath
+  `POST /relay/topup-decide` chalta hai aur wallet credit hota hai.
+  Admin panel wala approve bhi chalta hai; dono ek hi pending-check use
+  karte hain, isliye double-approve/double-credit nahi hota. Bill na
+  jaye to scheduler har minute dobara bhejta hai (relay id se dedupe).
 - Admin can add/remove wallet money for any user with a reason
 
 ## Tools (safe public data only)

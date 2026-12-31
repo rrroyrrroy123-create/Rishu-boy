@@ -284,6 +284,97 @@ def _new_admin_challenge():
     return cid
 
 
+# ---------------- wallet top-up bill (order bot) + decision ----------------
+# User top-up submit kare to OTT MARKET jaisa bill ott-relay ke through
+# @Ottmarketorderbot se Roy ke private DM mein jata hai, Approve/Reject
+# button ke saath. Button dabne par relay secret ke saath yahan
+# /relay/topup-decide chala kar decision wapas bhejta hai. Admin panel
+# wala approve bhi wahi decide_topup() use karta hai, isliye dono jagah
+# se ek saath approve ho jaye tab bhi wallet sirf ek baar credit hota hai
+# (status pending -> approved/rejected sirf ek baar, LOCK ke andar).
+_relay_decide_hits = {}  # ip -> [timestamps]
+
+def decide_topup(d, req_id, decision, via="admin panel"):
+    """LOCK ke andar chalao, caller save() karega.
+    Wapas (req ya None, already_decided_bool, balance_paise ya None)."""
+    req = next((r for r in d["topup_requests"] if r["id"] == req_id), None)
+    if not req:
+        return None, False, None
+    target = find_user(d, req["user"])
+    balance = target["wallet_paise"] if target else None
+    if req["status"] != "pending":
+        return req, True, balance
+    req["status"] = decision
+    req["decided_time"] = now_iso()
+    req["decided_via"] = via
+    if decision == "approved" and target:
+        target["wallet_paise"] += req["amount"]
+        balance = target["wallet_paise"]
+        d["transactions"].append(
+            {"id": secrets.token_hex(4), "user": req["user"],
+             "amount": req["amount"], "type": "topup",
+             "note": f"UPI top-up approved (UTR {req['utr']})",
+             "time": now_iso()})
+    return req, False, balance
+
+def _send_topup_bill(req_id):
+    """Relay ko bill bhejo; relay @Ottmarketorderbot se Roy ke DM mein
+    Approve/Reject button ke saath bhejega. Relay Render free par so
+    sakta hai, isliye lamba timeout. Secret/UTR log nahi hota.
+    True = bill gaya (ya pehle ja chuka tha, relay dedupe karta hai)."""
+    if not OTP_RELAY_SECRET:
+        return False
+    with LOCK:
+        d = load()
+        req = next((r for r in d["topup_requests"] if r["id"] == req_id), None)
+        if not req or req.get("bill_sent"):
+            return bool(req and req.get("bill_sent"))
+        me = find_user(d, req["user"]) or {}
+        payload = {"id": req["id"], "user_id": req["user"],
+                   "name": me.get("name", ""), "amount_paise": req["amount"],
+                   "utr": req["utr"], "note": req.get("note", ""),
+                   "time_ist": req.get("time_ist") or req.get("time", "")}
+    request = urllib.request.Request(
+        OTP_RELAY_URL + "/osint/topup-bill",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json",
+                 "x-osint-otp-secret": OTP_RELAY_SECRET},
+        method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=65) as r:
+            ok = json.loads(r.read().decode()).get("ok") is True
+    except Exception as e:
+        print("topup bill relay failed:", type(e).__name__, flush=True)
+        return False
+    if ok:
+        with LOCK:
+            d = load()
+            req = next((r for r in d["topup_requests"]
+                        if r["id"] == req_id), None)
+            if req and not req.get("bill_sent"):
+                req["bill_sent"] = True
+                save(d)
+        print("topup bill sent id=%s" % req_id, flush=True)
+    return ok
+
+def _notify_topup_bill_async(req_id):
+    threading.Thread(target=_send_topup_bill, args=(req_id,),
+                     daemon=True).start()
+
+def _retry_pending_topup_bills():
+    """Bill na gaya ho (relay so raha tha) to scheduler dobara bhejta hai.
+    Sirf naye request (bill_sent field wale) — purane pending par achanak
+    bill nahi jayega. Relay top-up id se dedupe karta hai, duplicate nahi."""
+    if not OTP_RELAY_SECRET:
+        return
+    with LOCK:
+        d = load()
+        ids = [r["id"] for r in d["topup_requests"]
+               if r["status"] == "pending" and r.get("bill_sent") is False][:3]
+    for req_id in ids:
+        _send_topup_bill(req_id)
+
+
 # ---------------- encrypted backup (Telegram DM) ----------------
 IST = timezone(timedelta(hours=5, minutes=30))
 _backup_last_attempt = 0.0
@@ -467,6 +558,7 @@ def _backup_scheduler():
                 # aur khali DB ka backup kabhi auto nahi jayega, taaki
                 # achha pinned backup usse dab na jaye.
                 auto_restore_if_empty()
+                _retry_pending_topup_bills()
                 ist_now = datetime.now(IST)
                 if ist_now.hour >= BACKUP_HOUR_IST:
                     with LOCK:
@@ -1711,12 +1803,49 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                 if any(r["utr"] == utr and r["status"] in ("pending", "approved")
                        for r in d["topup_requests"]):
                     return self.redirect("/wallet?msg=" + quote("This UTR is already submitted. Please wait for approval."))
-                d["topup_requests"].append({"id": secrets.token_hex(4), "user": user, "amount": amount,
-                                            "utr": utr, "note": str(f.get("note", ""))[:120],
-                                            "status": "pending", "time": now_iso()})
+                req_id = secrets.token_hex(6)
+                d["topup_requests"].append(
+                    {"id": req_id, "user": user, "amount": amount,
+                     "utr": utr, "note": str(f.get("note", ""))[:120],
+                     "status": "pending", "time": now_iso(), "bill_sent": False,
+                     "time_ist": datetime.now(IST).strftime(
+                         "%d %b %Y, %I:%M %p IST")})
                 save(d)
+            # Bill turant order bot par Roy ko (background mein, taaki
+            # relay so raha ho to user ka page na atke; fail ho to
+            # scheduler har minute dobara bhejega)
+            _notify_topup_bill_async(req_id)
             return self.redirect("/wallet?msg=" + quote(
                 f"Top-up request of {fmt_money(amount)} submitted. Our team will verify your UPI payment and credit your wallet."))
+        if path == "/relay/topup-decide":
+            # Order bot ke Approve/Reject button ka decision relay yahan
+            # bhejta hai. Sirf sahi relay secret par chalta hai; customer
+            # ko Roy ka username isse kabhi nahi dikhta (jawab sirf relay
+            # ko jata hai, jo Roy ke DM mein bill update karta hai).
+            if not OTP_RELAY_SECRET:
+                return self.send_json({"ok": False, "error": "not configured"}, 503)
+            if not _rate_ok(_relay_decide_hits, self.client_ip(), 30):
+                return self.send_json({"ok": False, "error": "too many tries"}, 429)
+            if not hmac.compare_digest(
+                    str(self.headers.get("x-osint-otp-secret", "")),
+                    OTP_RELAY_SECRET):
+                return self.send_json({"ok": False, "error": "unauthorized"}, 401)
+            decision = str(f.get("decision", ""))
+            if decision not in ("approved", "rejected"):
+                return self.send_json({"ok": False, "error": "bad decision"}, 400)
+            with LOCK:
+                d = load()
+                req, already, balance = decide_topup(
+                    d, str(f.get("id", "")), decision, via="order bot")
+                if req and not already:
+                    save(d)
+            if not req:
+                return self.send_json({"ok": False, "error": "request not found"}, 404)
+            return self.send_json({
+                "ok": True, "status": req["status"], "already": already,
+                "amount": fmt_money(req["amount"]), "user": req["user"],
+                "utr": req["utr"],
+                "balance": fmt_money(balance) if balance is not None else None})
         if path == "/admin/login":
             if not _admin_rate_ok(self.client_ip()):
                 return self.redirect("/admin?err=" + quote(
@@ -1822,21 +1951,15 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                              "time": now_iso()})
                         msg = f"Wallet updated. {target['id']} balance is now {fmt_money(target['wallet_paise'])}."
                 elif path == "/admin/topup-decide":
-                    req = next((r for r in d["topup_requests"] if r["id"] == f.get("id")), None)
-                    if not req or req["status"] != "pending":
+                    decision = ("approved" if f.get("decision") == "approved"
+                                else "rejected")
+                    req, already, _bal = decide_topup(
+                        d, str(f.get("id", "")), decision, via="admin panel")
+                    if not req or already:
                         msg = "Request not found or already decided."
-                    elif f.get("decision") == "approved":
-                        req["status"] = "approved"
-                        target = find_user(d, req["user"])
-                        if target:
-                            target["wallet_paise"] += req["amount"]
-                            d["transactions"].append(
-                                {"id": secrets.token_hex(4), "user": req["user"],
-                                 "amount": req["amount"], "type": "topup",
-                                 "note": f"UPI top-up approved (UTR {req['utr']})", "time": now_iso()})
+                    elif decision == "approved":
                         msg = f"Top-up approved. {fmt_money(req['amount'])} credited to {req['user']}."
                     else:
-                        req["status"] = "rejected"
                         msg = "Top-up request rejected."
                 elif path == "/admin/settings":
                     for k in SEED["settings"]:
