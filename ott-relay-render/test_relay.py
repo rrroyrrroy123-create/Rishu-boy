@@ -713,7 +713,9 @@ def _chan_call(bot, method, params):
         _chan["dm_calls"].append((bot, method, chat_id))
         raise AssertionError("channel mode mein DM call: %s" % method)
     if method == "getChat":
-        top = _chan["pins"][-1] if _chan["pins"] else None
+        # Asal channel: pinned_message = sabse bade id wala pinned
+        _live_pins = [m for m in _chan["pins"] if m in _chan["msgs"]]
+        top = max(_live_pins) if _live_pins else None
         return {"ok": True, "result": {"id": chat_id,
                 "pinned_message": _chan["msgs"].get(top, {})}}
     if method == "sendMessage":
@@ -767,7 +769,7 @@ relay.urllib.request.urlopen = _chan_urlopen
 os.environ["OTP_BOT_TOKEN"] = "x"; os.environ["ORDER_BOT_TOKEN"] = "y"
 try:
     code, obj = relay.handle_store_backup("fake-secret", _store_body)
-    _index_id = _chan["pins"][-1]
+    _index_id = max(m for m in _chan["pins"] if m in _chan["msgs"])
     _entries = relay._parse_storage_index(
         _chan["msgs"][_index_id].get("text"))
     check("storage channel: store backup channel gaya, pin+index top par, DM chhua nahi",
@@ -778,7 +780,7 @@ try:
     _store_mid1 = obj["message_id"]
     code, obj = relay.handle_osint_backup("test-osint-secret", _body2)
     _entries = relay._parse_storage_index(
-        _chan["msgs"][_chan["pins"][-1]].get("text"))
+        _chan["msgs"][max(m for m in _chan["pins"] if m in _chan["msgs"])].get("text"))
     check("storage channel: OSINT backup bhi channel, index mein dono entry",
           code == 200 and obj.get("destination") == "channel"
           and set(_entries) == {"store", "osint"})
@@ -789,7 +791,7 @@ try:
         "meaningful": True}).encode()
     code, obj = relay.handle_store_backup("fake-secret", _store_body2)
     _entries = relay._parse_storage_index(
-        _chan["msgs"][_chan["pins"][-1]].get("text"))
+        _chan["msgs"][max(m for m in _chan["pins"] if m in _chan["msgs"])].get("text"))
     check("storage channel: naya store backup pin, purana delete, OSINT entry safe",
           code == 200 and _store_mid1 not in _chan["msgs"]
           and _entries["store"]["message_id"] == obj["message_id"]
@@ -803,7 +805,7 @@ try:
           code == 200 and obj.get("source") == "channel"
           and _b64.b64decode(obj["content_b64"]) == b"enc-data")
     # Index kho jaye to: pinned backup doc se store, warna DM fallback
-    _idx = _chan["pins"][-1]
+    _idx = max(m for m in _chan["pins"] if m in _chan["msgs"])
     _chan["msgs"].pop(_idx); _chan["pins"].remove(_idx)
     relay._store_latest_hits = []
     code, obj = relay.handle_store_backup_latest("fake-secret")

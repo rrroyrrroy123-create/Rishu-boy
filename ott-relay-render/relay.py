@@ -1649,8 +1649,8 @@ def handle_osint_otp(header_secret, raw_body, send_fn=None, now=None):
 # Channel mein ek samay par "sabse upar wala" pin ek hi hota hai aur
 # getChat pinned_message wahi deta hai, isliye dono backup alag-alag pin
 # karke restore nahi dhoondha ja sakta. Hal: har backup file channel mein
-# pin hoti hai, uske baad ek chhota INDEX message (admin bot ka) edit
-# hokar dobara pin hota hai jisme dono latest backup ke message_id +
+# pin hoti hai, uske baad ek chhota naya INDEX message (admin bot ka)
+# pin hota hai jisme dono latest backup ke message_id +
 # file_id likhe hote hain. Restore pehle index se channel wala backup
 # leta hai, na mile to purane DM pin par gir jata hai (fallback).
 # Index hamesha OTP_BOT se padha/likha jata hai kyunki wahi uska malik
@@ -1732,32 +1732,28 @@ def _read_storage_index(channel_id):
 
 
 def _write_storage_index(channel_id, index_message_id, entries):
-    """Index banao/edit karo aur sabse upar pin karo. Index id wapas.
-    Pehle se pinned message ko dobara pin karne se wo upar nahi aata
-    (live test mein dekha), isliye edit ke baad unpin + pin hota hai."""
-    text = _storage_index_text(entries)
-    if index_message_id:
-        try:
-            telegram_call(OTP_BOT, "editMessageText", {
-                "chat_id": channel_id, "message_id": index_message_id,
-                "text": text})
-        except RuntimeError as err:
-            if "not modified" not in str(err):
-                raise
-        try:
-            telegram_call(OTP_BOT, "unpinChatMessage", {
-                "chat_id": channel_id, "message_id": index_message_id})
-        except Exception:
-            pass    # pin na bhi ho to neeche pin try hoga hi
-    else:
-        result = send_telegram(OTP_BOT, text, chat_id=channel_id)
-        index_message_id = (result or {}).get("message_id")
-        if not index_message_id:
-            raise RuntimeError("storage index send failed")
+    """Naya index message bhej kar pin karo, purana index delete karo.
+    Live test mein dekha: channel mein getChat pinned_message sabse bade
+    message_id wala pinned message deta hai — purane index ko edit karke
+    dobara pin karne se wo naye backup ke upar nahi aata. Isliye index
+    har baar naya message banta hai (backup se bada id), tabhi wo top
+    pin banta hai aur restore use dhoondh pata hai."""
+    result = send_telegram(OTP_BOT, _storage_index_text(entries),
+                           chat_id=channel_id)
+    new_index_id = (result or {}).get("message_id")
+    if not new_index_id:
+        raise RuntimeError("storage index send failed")
     telegram_call(OTP_BOT, "pinChatMessage", {
-        "chat_id": channel_id, "message_id": index_message_id,
+        "chat_id": channel_id, "message_id": new_index_id,
         "disable_notification": True})
-    return index_message_id
+    if index_message_id and index_message_id != new_index_id:
+        try:
+            telegram_call(OTP_BOT, "deleteMessage", {
+                "chat_id": channel_id, "message_id": index_message_id})
+        except Exception as err:
+            print("storage index old delete failed err=%s"
+                  % type(err).__name__, flush=True)
+    return new_index_id
 
 
 def _download_backup_file(bot, file_id, filename, name_re, max_bytes):
