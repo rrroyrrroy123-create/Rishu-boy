@@ -744,8 +744,8 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     // Order bot se judne ka button: customer bot par /start order_<ID> bhejega,
     // phir saari baat-cheet bot ke through hogi — kisi ka personal
     // username dusre ko nahi dikhega.
-    const confirmButton = `<a class="btn ${storeConfig.telegramPaymentEnabled ? 'ghost' : 'primary'} full pay-link" href="https://t.me/${encodeURIComponent(orderBotUsername())}?start=order_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Confirm Order on Telegram</a>
-      <p class="pay-note">Tap this button to connect with our order bot. Order confirmation, delivery and chat will happen there. You do not need to share your personal username.</p>`;
+    const confirmButton = `<a class="btn primary full order-bot-btn" href="https://t.me/${encodeURIComponent(orderBotUsername())}?start=order_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Start Order Bot — Delivery Will Be Here</a>
+      <p class="pay-note"><b>Important:</b> Tap this button and press Start in Telegram. Your order confirmation, delivery and chat will happen in the order bot.</p>`;
     result.innerHTML = `<div class="success">
       <p>✅ <b>Order received!</b></p>
       <p>Order ID: <b>${esc(o.id)}</b> · Total: <b>${money(o.total)}</b></p>

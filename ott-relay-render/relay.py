@@ -181,6 +181,7 @@ USERNAME_RE = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{4,31}$")
 
 _rate_hits = {}   # chat_id -> [timestamps] (sirf memory mein, spam rokne ke liye)
 _rate_warned = {}  # chat_id -> last warning time
+_start_notice_at = {}  # (chat_id, order_id) -> last "customer jud gaya" notice time
 _admin_rate_hits = []  # admin command timestamps (sirf memory mein)
 _admin_rate_warned_at = 0
 _pending_delete = None  # {"id", "name", "expires"} — sirf memory mein, restart par saaf
@@ -641,15 +642,12 @@ def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
                     # Customer bill se pehle jud gaya tha, ab pakka jud gaya
                     try:
                         send_telegram(
-                            helper,
-                            f"✅ Order mil gaya (Order ID: {order_id}).\n"
-                            "Yahi message karo, OTT MARKET team yahin jawab degi. "
-                            "Apna personal number ya username share karne ki zaroorat nahi hai.",
+                            helper, _welcome_text(order_id),
                             chat_id=linked_chat_id)
                         notice = send_telegram(
                             helper,
                             f"✅ Customer jud gaya hai (Order ID: {order_id}).\n"
-                            "Bill message par reply karke baat kar sakte ho — jawab bot ki taraf se jayega.",
+                            "Is message ya bill par reply karke chat karo — jawab bot ki taraf se jayega.",
                             reply_to=message_id)
                         record_forward(state, notice.get("message_id"),
                                        order_id, linked_chat_id)
@@ -1321,6 +1319,75 @@ def _send_to_roy(state, send_fn, text, order_id=None, customer_chat_id=None, rep
     return message_id
 
 
+def _customer_label(msg):
+    """Roy ke notice ke liye customer ka naam/username (sirf Roy ko jata hai,
+    customer ko Roy ki pehchan kabhi nahi jati)."""
+    frm = msg.get("from") or {}
+    name = " ".join(str(frm.get(k) or "").strip()
+                    for k in ("first_name", "last_name")).strip()
+    name = "".join(ch for ch in name if ch.isprintable())[:60].strip()
+    username = str(frm.get("username") or "").strip()
+    if username and USERNAME_RE.match("@" + username):
+        return ("%s (@%s)" % (name, username)) if name else "@" + username
+    return name or "Customer"
+
+
+def _welcome_text(order_id):
+    if order_id.startswith("CHAT-"):
+        return ("Dhanyavaad! Aap jud gaye hain, delivery aur chat yahi hogi.\n"
+                "Yahi message karo, OTT MARKET team yahin jawab degi.")
+    return ("Dhanyavaad! Aapka order mil gaya hai, delivery aur chat yahi hogi.\n"
+            "Order ID: %s\n"
+            "Yahi message karo, OTT MARKET team yahin jawab degi." % order_id)
+
+
+def _notify_roy_joined(state, send_fn, msg, order_id, chat_id, now,
+                       reply_to=None, force=False):
+    """Customer judte hi Roy ko turant reply-able notice. Ek hi customer ke
+    baar-baar /start par 60 second mein ek hi notice (spam rokne ke liye)."""
+    key = (chat_id, order_id)
+    if not force and now - _start_notice_at.get(key, 0) < 60:
+        return
+    _start_notice_at[key] = now
+    order_line = ("Order ID: %s" % order_id if not order_id.startswith("CHAT-")
+                  else "Bina order ID ke chat shuru ki hai")
+    _send_to_roy(state, send_fn,
+                 "✅ Customer jud gaya hai\n"
+                 "%s\n"
+                 "Customer: %s\n"
+                 "Is message par reply karke chat karo — jawab bot ki taraf "
+                 "se jayega, tumhara profile/username customer ko nahi dikhega."
+                 % (order_line, _customer_label(msg)),
+                 order_id, chat_id, reply_to)
+
+
+def _relay_customer_message(state, send_fn, msg, chat_id, order_id, body, now):
+    """Jude hue customer ka message Roy ko relay karo (rate-limit ke saath)."""
+    if not _rate_ok(chat_id, now):
+        if now - _rate_warned.get(chat_id, 0) >= CUSTOMER_RATE_WINDOW:
+            _rate_warned[chat_id] = now
+            send_fn(chat_id, "⏳ Bahut saare message ho gaye. Thodi der ruk kar bhejo.", None)
+        return
+    if not body:
+        send_fn(chat_id, "ℹ️ Yahan sirf text message bhejo, photo/file nahi chalega.", None)
+        _send_to_roy(state, send_fn,
+                     "📎 Customer ne photo/file bheja hai (%s), "
+                     "jo bot relay nahi kar sakta. Customer ko text mein likhne ko bol diya hai.\n"
+                     "Jawab dene ke liye is message par reply karo."
+                     % ("Order ID: " + order_id if not order_id.startswith("CHAT-")
+                        else "bina order chat"),
+                     order_id, chat_id, None)
+        return
+    _send_to_roy(state, send_fn,
+                 "💬 Customer message\n%s\nCustomer: %s\n"
+                 "━━━━━━━━━━━━━━\n%s\n━━━━━━━━━━━━━━\n"
+                 "Jawab dene ke liye is message par reply karo."
+                 % (("Order ID: " + order_id) if not order_id.startswith("CHAT-")
+                    else "Bina order ID wali chat",
+                    _customer_label(msg), body),
+                 order_id, chat_id, None)
+
+
 def handle_update(update, state, send_fn, now=None):
     """Ek Telegram update handle karo. send_fn(chat_id, text, reply_to=None)
     message_id (ya result dict) wapas deta hai, galti par raise karta hai.
@@ -1328,8 +1395,8 @@ def handle_update(update, state, send_fn, now=None):
     Suraksha ke niyam:
     - Customer ko message sirf Roy (chat id 7756901807) ke reply par jata hai.
     - Roy ke alawa kisi ke reply/command par customer ko kuch nahi jata.
-    - Customer ki pehchan (username/naam/chat_id) Roy ko forward mein nahi
-      jati, sirf Order ID jata hai; Roy ki pehchan customer ko kabhi nahi jati.
+    - Customer ka naam/username sirf Roy ko jata hai (taaki Roy pehchan
+      sake); Roy ki pehchan customer ko kabhi nahi jati.
     """
     now = time.time() if now is None else now
     msg = update.get("message") or {}
@@ -1388,16 +1455,18 @@ def handle_update(update, state, send_fn, now=None):
             _send_to_roy(state, send_fn,
                          f"📵 Is customer ka Telegram bot se juda nahi hai (Order ID: {order_id}, Contact: {contact or 'nahi diya'}, Telegram ID: {telegram_id or 'nahi diya'}).\n"
                          "WhatsApp par baat karni hogi. Ya customer ko bolo ki website ke order wale "
-                         "\"Telegram par Order Confirm Karo\" button se bot start kare, phir yahin se baat hogi.",
+                         "\"Start Order Bot\" button se bot start kare, phir yahin se baat hogi.",
                          order_id, None, msg.get("message_id"))
             return
         try:
-            result = send_fn(target, f"💬 OTT MARKET — Order {order_id}\n\n{body}", None)
+            header = ("💬 OTT MARKET" if str(order_id).startswith("CHAT-")
+                      else f"💬 OTT MARKET — Order {order_id}")
+            result = send_fn(target, f"{header}\n\n{body}", None)
         except Exception:
             if isinstance(target, str):
                 note = (f"⚠️ Customer ko bhej nahi paya (Order ID: {order_id}). "
                         "Customer ne abhi bot start nahi kiya hoga — use website ke "
-                        "\"Telegram par Order Confirm Karo\" button se bot start karne ko bolo, "
+                        "\"Start Order Bot\" button se bot start karne ko bolo, "
                         "phir bill par reply karke bhejo.")
             else:
                 note = (f"⚠️ Customer ko bhej nahi paya (Order ID: {order_id}). "
@@ -1436,11 +1505,10 @@ def handle_update(update, state, send_fn, now=None):
             state["pending_links"][order_id] = {"chat_id": chat_id, "created_at": now}
             state["customers"][str(chat_id)] = order_id
             prune_state(state)
-            send_fn(chat_id,
-                    f"✅ Order mil gaya (Order ID: {order_id}). Judna pakka ho raha hai — "
-                    "ek minute ke andar yahin message kar sakte ho, OTT MARKET team yahin jawab degi. "
-                    "Apna personal number ya username share karne ki zaroorat nahi hai.",
-                    None)
+            send_fn(chat_id, _welcome_text(order_id), None)
+            # Bill abhi na aaya ho tab bhi Roy ko turant khabar — is notice
+            # par reply karke Roy abhi se customer se chat kar sakta hai
+            _notify_roy_joined(state, send_fn, msg, order_id, chat_id, now)
             return
         existing = order.get("customer_chat_id")
         if existing and existing != chat_id:
@@ -1455,75 +1523,52 @@ def handle_update(update, state, send_fn, now=None):
                          "Purana juda customer hi rakha hai, kuch badla nahi.",
                          order_id, existing, None)
             return
-        already = existing == chat_id
         link_customer(state, order_id, chat_id)
-        if already:
-            send_fn(chat_id,
-                    f"✅ Aap pehle se jude ho (Order ID: {order_id}). Yahi message karo, OTT MARKET team yahin jawab degi.",
-                    None)
-        else:
-            send_fn(chat_id,
-                    f"✅ Order mil gaya (Order ID: {order_id}).\n"
-                    "Yahi message karo, OTT MARKET team yahin jawab degi. "
-                    "Apna personal number ya username share karne ki zaroorat nahi hai.",
-                    None)
-            bill_ids = order.get("bill_message_ids") or []
-            _send_to_roy(state, send_fn,
-                         f"✅ Customer jud gaya hai (Order ID: {order_id}).\n"
-                         "Bill message par reply karke baat kar sakte ho — jawab bot ki taraf se jayega.",
-                         order_id, chat_id, bill_ids[-1] if bill_ids else None)
+        send_fn(chat_id, _welcome_text(order_id), None)
+        bill_ids = order.get("bill_message_ids") or []
+        _notify_roy_joined(state, send_fn, msg, order_id, chat_id, now,
+                           reply_to=bill_ids[-1] if bill_ids else None)
         return
 
     # ----- Juda hua customer -----
     linked_order_id = state["customers"].get(str(chat_id))
     if linked_order_id and linked_order_id in state["orders"]:
         if text.startswith("/start"):
-            send_fn(chat_id,
-                    f"✅ Aap jude ho (Order ID: {linked_order_id}). Yahi message karo, OTT MARKET team yahin jawab degi.",
-                    None)
+            send_fn(chat_id, _welcome_text(linked_order_id), None)
+            _notify_roy_joined(state, send_fn, msg, linked_order_id,
+                               chat_id, now)
             return
-        if not _rate_ok(chat_id, now):
-            if now - _rate_warned.get(chat_id, 0) >= CUSTOMER_RATE_WINDOW:
-                _rate_warned[chat_id] = now
-                send_fn(chat_id, "⏳ Bahut saare message ho gaye. Thodi der ruk kar bhejo.", None)
-            return
-        if not body:
-            send_fn(chat_id, "ℹ️ Yahan sirf text message bhejo, photo/file nahi chalega.", None)
-            _send_to_roy(state, send_fn,
-                         f"📎 Customer ne photo/file bheja hai (Order ID: {linked_order_id}), "
-                         "jo bot relay nahi kar sakta. Customer ko text mein likhne ko bol diya hai.\n"
-                         "Jawab dene ke liye is message par reply karo.",
-                         linked_order_id, chat_id, None)
-            return
-        _send_to_roy(state, send_fn,
-                     f"💬 Customer message\nOrder ID: {linked_order_id}\n"
-                     "━━━━━━━━━━━━━━\n"
-                     f"{body}\n"
-                     "━━━━━━━━━━━━━━\n"
-                     "Jawab dene ke liye is message par reply karo.",
-                     linked_order_id, chat_id, None)
+        _relay_customer_message(state, send_fn, msg, chat_id,
+                                linked_order_id, body, now)
         return
 
-    # ----- Pending customer (bill abhi nahi aaya) -----
+    # ----- Pending customer (bill abhi nahi aaya, chat phir bhi chalegi) -----
     pending_order_id = state["customers"].get(str(chat_id))
     if pending_order_id and (state.get("pending_links", {}).get(pending_order_id) or {}).get("chat_id") == chat_id:
-        if _rate_ok(chat_id, now):
-            send_fn(chat_id,
-                    "⏳ Order jud raha hai, ek minute ruk kar dobara message karo. "
-                    "Judte hi yahin confirmation aayega.",
-                    None)
+        if text.startswith("/start"):
+            send_fn(chat_id, _welcome_text(pending_order_id), None)
+            _notify_roy_joined(state, send_fn, msg, pending_order_id,
+                               chat_id, now)
+            return
+        _relay_customer_message(state, send_fn, msg, chat_id,
+                                pending_order_id, body, now)
         return
 
-    # ----- Ajnabi -----
+    # ----- Bina order ID wala customer -----
+    # /start (ya seedha message) aate hi chat session banao, Roy ko turant
+    # batao, aur message relay karo. Roy notice/message par reply karega to
+    # jawab bot se jayega — Roy ka profile/username kabhi nahi dikhega.
+    chat_order_id = "CHAT-%s" % chat_id
+    is_new = chat_order_id not in state["orders"]
+    link_customer(state, chat_order_id, chat_id)
     if text.startswith("/start"):
-        if _rate_ok(chat_id, now):
-            send_fn(chat_id,
-                    "Namaste! OTT MARKET se order karne ke liye website par jao. "
-                    "Order ke baad wahan diye \"Telegram par Order Confirm Karo\" button se yahan aaoge, "
-                    "tabhi team se baat ho payegi.",
-                    None)
-    # Ajnabi ka baki message chup-chaap ignore — kisi ka data kisi aur ko kabhi nahi
-
+        send_fn(chat_id, _welcome_text(chat_order_id), None)
+        _notify_roy_joined(state, send_fn, msg, chat_order_id, chat_id, now)
+        return
+    if is_new:
+        _notify_roy_joined(state, send_fn, msg, chat_order_id, chat_id, now)
+    _relay_customer_message(state, send_fn, msg, chat_id, chat_order_id,
+                            body, now)
 
 def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll=0):
     """Order bot ke naye message (getUpdates) ek baar poll karke handle karo.

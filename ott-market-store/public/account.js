@@ -94,6 +94,14 @@ async function loadMyOrders() {
     if (!res.ok) throw new Error('load fail');
     const data = await res.json();
     const orders = data.orders || [];
+    // Order Bot button sabse naye order se jodo; order na ho to sirf bot link
+    const latest = orders.find((o) => o.status !== 'Cancelled') || orders[0];
+    const botBtn = document.getElementById('orderBotBtn');
+    if (botBtn) {
+      botBtn.href = latest && /^[A-Za-z0-9_-]{4,32}$/.test(latest.id)
+        ? `https://t.me/Ottmarketorderbot?start=order_${encodeURIComponent(latest.id)}`
+        : 'https://t.me/Ottmarketorderbot';
+    }
     listEl.innerHTML = orders.map((o) => `
       <div class="row">
         <span>

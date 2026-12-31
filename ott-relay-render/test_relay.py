@@ -176,8 +176,9 @@ relay.handle_update({"message": {
     "from": {"id": 555}, "text": "/start order_OMTEST123456"}}, state, send_fn)
 check("customer jud gaya",
       state["orders"]["OMTEST123456"]["customer_chat_id"] == 555)
-check("customer ko confirmation, Roy ki pehchan nahi",
-      any(c == 555 and "Order mil gaya" in t for _, c, t, _ in sent)
+check("customer ko welcome, Roy ki pehchan nahi",
+      any(c == 555 and "Dhanyavaad! Aapka order mil gaya hai, delivery aur chat yahi hogi." in t
+          for _, c, t, _ in sent)
       and all("7756901807" not in t for _, _, t, _ in sent))
 # Dusra chat hijack nahi kar sakta
 sent.clear()
@@ -208,9 +209,72 @@ relay.handle_update({"message": {
     "message_id": 5, "chat": {"id": 555, "type": "private"},
     "from": {"id": 555, "username": "secretuser"}, "text": "Kab milega?"}},
     state, send_fn)
-check("customer message Roy ko, username bina",
-      any(c == relay.ROY_CHAT_ID and "Kab milega?" in t for _, c, t, _ in sent)
-      and all("secretuser" not in t for _, _, t, _ in sent))
+check("customer message Roy ko, naam/username ke saath sirf Roy ko",
+      any(c == relay.ROY_CHAT_ID and "Kab milega?" in t and "@secretuser" in t
+          for _, c, t, _ in sent)
+      and all("secretuser" not in t for _, c, t, _ in sent if c != relay.ROY_CHAT_ID))
+
+
+# ---- 5b. Bill se pehle /start + bina order /start: Roy ko turant notice ----
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 10, "chat": {"id": 777, "type": "private"},
+    "from": {"id": 777, "first_name": "Test", "username": "pendingcust"},
+    "text": "/start order_OMPENDING999"}}, state, send_fn, now=100000.0)
+check("pending customer ko welcome",
+      any(c == 777 and "Dhanyavaad! Aapka order mil gaya hai" in t
+          for _, c, t, _ in sent))
+roy_notice = [t for _, c, t, _ in sent if c == relay.ROY_CHAT_ID]
+check("pending par Roy ko turant notice naam/username ke saath",
+      any("Customer jud gaya hai" in t and "OMPENDING999" in t
+          and "@pendingcust" in t for t in roy_notice))
+notice_mid = [k for k, v in state["forwards"].items()
+              if v["orderId"] == "OMPENDING999"][-1]
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 11, "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+    "from": {"id": relay.ROY_CHAT_ID}, "text": "Order mil gaya, delivery jald hogi",
+    "reply_to_message": {"message_id": int(notice_mid)}}}, state, send_fn)
+check("Roy pending notice par reply kare to customer ko gaya",
+      any(c == 777 and "delivery jald hogi" in t for _, c, t, _ in sent))
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 12, "chat": {"id": 777, "type": "private"},
+    "from": {"id": 777, "username": "pendingcust"},
+    "text": "Payment kar diya"}}, state, send_fn, now=100010.0)
+check("pending customer ka message Roy ko relay",
+      any(c == relay.ROY_CHAT_ID and "Payment kar diya" in t
+          for _, c, t, _ in sent))
+
+# Bina order ID ke /start
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 13, "chat": {"id": 888, "type": "private"},
+    "from": {"id": 888, "first_name": "Naya", "username": "nayacust"},
+    "text": "/start"}}, state, send_fn, now=200000.0)
+check("bina order welcome",
+      any(c == 888 and "Dhanyavaad!" in t for _, c, t, _ in sent))
+check("bina order Roy ko notice",
+      any(c == relay.ROY_CHAT_ID and "Customer jud gaya hai" in t
+          and "@nayacust" in t for _, c, t, _ in sent))
+chat_notice_mid = [k for k, v in state["forwards"].items()
+                   if v["orderId"] == "CHAT-888"][-1]
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 14, "chat": {"id": 888, "type": "private"},
+    "from": {"id": 888, "username": "nayacust"},
+    "text": "Netflix ka price kya hai?"}}, state, send_fn, now=200010.0)
+check("bina order customer message Roy ko relay",
+      any(c == relay.ROY_CHAT_ID and "Netflix ka price" in t
+          for _, c, t, _ in sent))
+sent.clear()
+relay.handle_update({"message": {
+    "message_id": 15, "chat": {"id": relay.ROY_CHAT_ID, "type": "private"},
+    "from": {"id": relay.ROY_CHAT_ID}, "text": "Price website par hai",
+    "reply_to_message": {"message_id": int(chat_notice_mid)}}}, state, send_fn)
+check("Roy bina-order notice par reply kare to customer ko, pehchan bina",
+      any(c == 888 and "Price website par hai" in t for _, c, t, _ in sent)
+      and all(str(relay.ROY_CHAT_ID) not in t for _, c, t, _ in sent if c == 888))
 
 # ---- 6. Admin bot: Roy-only gate ----
 admin_sent = []
