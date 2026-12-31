@@ -73,8 +73,106 @@ const seed = {
     { id: 'office', logo: 'logos/office.png', stock: 6, name: 'Office 365', plan: '1 Year', price: 1299, mrp: 4899, category: 'Software', badge: '', color: '#d83b01', letter: 'O', desc: 'Word, Excel, PowerPoint and 1TB OneDrive storage.' },
     { id: 'photoshop', logo: 'logos/photoshop.png', stock: 0, name: 'Photoshop 2024', plan: 'Lifetime', price: 299, mrp: 1675, category: 'Software', badge: '', color: '#31a8ff', letter: 'Ps', desc: 'Full version for photo editing, with a setup guide.' }
   ],
-  orders: []
+  orders: [],
+  promos: [
+    { code: 'WELCOME10', type: 'percent', value: 10, minOrder: 0, maxDiscount: 0, expiresAt: '', useLimit: 0, usedCount: 0, active: true, createdAt: new Date().toISOString() }
+  ]
 };
+
+// ---------- Promo codes ----------
+// Code hamesha bade aksharon mein save hota hai (WELCOME10), customer
+// chhote aksharon mein likhe to bhi chalega. Discount hamesha server par
+// asli product price se banta hai — customer price cheat nahi kar sakta.
+function normalizePromoCode(raw) {
+  return cleanText(raw, 30).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+function normalizePromo(x) {
+  const code = normalizePromoCode(x && x.code);
+  const type = x && x.type === 'flat' ? 'flat' : 'percent';
+  const value = Math.round(Number(x && x.value));
+  if (!code || code.length < 3 || !Number.isFinite(value) || value < 1) return null;
+  if (type === 'percent' && value > 90) return null;
+  if (type === 'flat' && value > 100000) return null;
+  const num = (v, max) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n > 0 ? Math.min(n, max) : 0;
+  };
+  let expiresAt = '';
+  if (x && typeof x.expiresAt === 'string' && x.expiresAt) {
+    const d = new Date(x.expiresAt);
+    if (!Number.isNaN(d.getTime())) expiresAt = d.toISOString();
+  }
+  return {
+    code, type, value,
+    minOrder: num(x && x.minOrder, 1000000),
+    maxDiscount: num(x && x.maxDiscount, 1000000),
+    expiresAt,
+    useLimit: num(x && x.useLimit, 1000000),
+    usedCount: num(x && x.usedCount, 1000000),
+    active: !(x && x.active === false),
+    createdAt: (x && typeof x.createdAt === 'string' && x.createdAt) || new Date().toISOString()
+  };
+}
+// Promo check karo: sahi ho to { promo, discount }, galat ho to { error }.
+// subtotal server par product price se bana hua hona chahiye.
+function checkPromo(rawCode, subtotal) {
+  const code = normalizePromoCode(rawCode);
+  if (!code) return { error: 'Please enter a promo code.' };
+  const promo = (db.promos || []).find((x) => x.code === code);
+  if (!promo || !promo.active) return { error: 'This promo code is not valid. Please check the code and try again.' };
+  if (promo.expiresAt && Date.now() > new Date(promo.expiresAt).getTime()) {
+    return { error: 'This promo code has expired.' };
+  }
+  if (promo.useLimit > 0 && promo.usedCount >= promo.useLimit) {
+    return { error: 'This promo code has reached its use limit.' };
+  }
+  if (promo.minOrder > 0 && subtotal < promo.minOrder) {
+    return { error: `This promo code works on orders of ₹${promo.minOrder} or more.` };
+  }
+  let discount = promo.type === 'percent'
+    ? Math.floor(subtotal * promo.value / 100)
+    : promo.value;
+  if (promo.maxDiscount > 0) discount = Math.min(discount, promo.maxDiscount);
+  // Total kam se kam ₹1 rahe, discount subtotal se zyada kabhi nahi
+  discount = Math.max(0, Math.min(discount, subtotal > 1 ? subtotal - 1 : 0));
+  if (discount < 1) return { error: 'This promo code does not give a discount on this order.' };
+  return { promo, discount };
+}
+function promoSummary(x) {
+  return {
+    code: x.code, type: x.type, value: x.value, minOrder: x.minOrder || 0,
+    maxDiscount: x.maxDiscount || 0, expiresAt: x.expiresAt || '',
+    useLimit: x.useLimit || 0, usedCount: x.usedCount || 0,
+    active: x.active !== false, createdAt: x.createdAt || null
+  };
+}
+// Admin se promo banao/badlo. Wapas { promo, created } ya { error }.
+function savePromo(body) {
+  const code = normalizePromoCode(body && body.code);
+  if (code.length < 3) return { error: 'Promo code must be at least 3 characters (letters, numbers, - or _).' };
+  const existing = (db.promos || []).find((x) => x.code === code);
+  const promo = normalizePromo({
+    ...(body || {}), code,
+    usedCount: existing ? existing.usedCount : 0,
+    createdAt: existing ? existing.createdAt : undefined
+  });
+  if (!promo) {
+    return { error: 'Please enter a correct discount: 1-90 for percent, or a rupee amount for flat discount.' };
+  }
+  if (!Array.isArray(db.promos)) db.promos = [];
+  const i = db.promos.findIndex((x) => x.code === code);
+  if (i >= 0) db.promos[i] = promo; else db.promos.push(promo);
+  saveDB();
+  return { promo, created: i < 0 };
+}
+function deletePromo(rawCode) {
+  const code = normalizePromoCode(rawCode);
+  const i = (db.promos || []).findIndex((x) => x.code === code);
+  if (i < 0) return null;
+  const [removed] = db.promos.splice(i, 1);
+  saveDB();
+  return removed;
+}
 
 function loadDB() {
   let raw = null;
@@ -99,6 +197,17 @@ function loadDB() {
       logo: typeof p.logo === 'string' ? p.logo : ''
     }));
     parsed.orders = parsed.orders.filter((o) => o && typeof o === 'object' && o.id && Array.isArray(o.items));
+    // Purani db mein promos na hon to sample WELCOME10 ke saath shuru karo.
+    // Array maujud ho (chahe khali) to waisa hi rakho — Roy code delete kare
+    // to restart par woh khud wapas nahi aana chahiye.
+    if (!Array.isArray(parsed.promos)) {
+      parsed.promos = JSON.parse(JSON.stringify(seed.promos));
+    } else {
+      parsed.promos = parsed.promos
+        .filter((x) => x && typeof x === 'object' && typeof x.code === 'string' && x.code)
+        .map((x) => normalizePromo(x))
+        .filter(Boolean);
+    }
     return parsed;
   } catch {
     // db file hai lekin kharab hai to use seed se overwrite karne se pehle
@@ -449,6 +558,10 @@ function orderBillMessage(order, heading, paymentLine, when) {
     lines.push(`   ₹${item.price} × ${item.qty} = ₹${item.price * item.qty}`);
   });
   lines.push('━━━━━━━━━━━━━━');
+  if (order.promoCode && order.promoDiscount > 0) {
+    lines.push(`Subtotal: ₹${order.subtotal || (order.total + order.promoDiscount)}`);
+    lines.push(`🎟️ Promo ${order.promoCode}: -₹${order.promoDiscount}`);
+  }
   lines.push(`Kul Total: ₹${order.total}`);
   lines.push(`Payment: ${paymentLine}`);
   if (order.note) lines.push(`Note: ${order.note}`);
@@ -720,7 +833,9 @@ function relayOrderSummary(o) {
   return {
     id: o.id, name: o.name, contact: o.contact,
     items: (o.items || []).map((i) => ({ id: i.id, name: i.name, plan: i.plan || '', price: i.price, qty: i.qty })),
-    total: o.total, status: o.status, payment: o.payment || '',
+    total: o.total, subtotal: o.subtotal || o.total,
+    promoCode: o.promoCode || '', promoDiscount: o.promoDiscount || 0,
+    status: o.status, payment: o.payment || '',
     paymentStatus: o.paymentStatus || 'unpaid', createdAt: o.createdAt || null
   };
 }
@@ -873,6 +988,38 @@ const server = http.createServer(async (req, res) => {
       return handleTelegramWebhook(req, res);
     }
 
+    // Promo code check: discount server par asli product price se banta hai.
+    // Galat code baar-baar try karne par rate limit lagega (code guess rokne ke liye).
+    if (p === '/api/promo/validate' && req.method === 'POST') {
+      if (!rateLimitCheck(`promo:${ip}`, 20, 15 * 60 * 1000)) {
+        return sendJSON(res, 429, { error: 'Too many promo code tries. Please try again after 15 minutes.' });
+      }
+      const body = await readBody(req);
+      const items = Array.isArray(body.items) ? body.items.slice(0, 20) : [];
+      const qtyById = new Map();
+      for (const item of items) {
+        const id = cleanText(item && item.id, 40);
+        if (!id) continue;
+        const qty = Math.max(1, Math.min(5, parseInt(item.qty) || 1));
+        qtyById.set(id, Math.min(5, (qtyById.get(id) || 0) + qty));
+      }
+      let subtotal = 0;
+      for (const [id, qty] of qtyById) {
+        const product = db.products.find((x) => x.id === id);
+        if (product) subtotal += product.price * qty;
+      }
+      if (!subtotal) return sendJSON(res, 400, { error: 'Please add a product to your cart first.' });
+      const result = checkPromo(body.code, subtotal);
+      if (result.error) {
+        rateLimitHit(`promo:${ip}`); // sirf galat try gino
+        return sendJSON(res, 400, { error: result.error });
+      }
+      return sendJSON(res, 200, {
+        ok: true, code: result.promo.code, discount: result.discount,
+        subtotal, total: subtotal - result.discount
+      });
+    }
+
     if (p === '/api/orders' && req.method === 'POST') {
       const body = await readBody(req);
       if (body.website) return sendJSON(res, 400, { error: 'Your order could not be placed.' }); // honeypot: bot pakda gaya
@@ -910,6 +1057,27 @@ const server = http.createServer(async (req, res) => {
         total += product.price * qty;
       }
       if (!orderItems.length) return sendJSON(res, 400, { error: 'Product not found. Please refresh the page and try again.' });
+      // Promo code: discount server par hi check hota hai, customer bheji
+      // hui price/discount par kabhi bharosa nahi. Galat code par order
+      // nahi banega, saaf error milega taaki customer code theek kar sake.
+      const subtotal = total;
+      let promoCode = '';
+      let promoDiscount = 0;
+      let appliedPromo = null;
+      if (cleanText(body.promoCode, 30)) {
+        if (!rateLimitCheck(`promo:${ip}`, 20, 15 * 60 * 1000)) {
+          return sendJSON(res, 429, { error: 'Too many promo code tries. Please try again after 15 minutes.' });
+        }
+        const result = checkPromo(body.promoCode, subtotal);
+        if (result.error) {
+          rateLimitHit(`promo:${ip}`);
+          return sendJSON(res, 400, { error: result.error });
+        }
+        appliedPromo = result.promo;
+        promoCode = result.promo.code;
+        promoDiscount = result.discount;
+        total = subtotal - promoDiscount;
+      }
       // Order limit sirf successful order par gino — galat number/form ki
       // galti par customer ek ghante ke liye lock nahi hona chahiye
       if (!rateLimitCheck(`orders:${ip}`, 10, 60 * 60 * 1000)) {
@@ -921,24 +1089,25 @@ const server = http.createServer(async (req, res) => {
         const product = db.products.find((x) => x.id === item.id);
         if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
       }
+      if (appliedPromo) appliedPromo.usedCount = (appliedPromo.usedCount || 0) + 1;
       const order = {
         // 12 hex character — purana 8 wala ID guess karna aasaan tha,
         // aur usi ID se Telegram invoice bhi mil jata tha
         id: 'OM' + crypto.randomBytes(6).toString('hex').toUpperCase(),
         name, contact, payment, note,
-        items: orderItems, total,
+        items: orderItems, subtotal, promoCode, promoDiscount, total,
         status: 'Pending', paymentStatus: 'unpaid',
         createdAt: new Date().toISOString()
       };
       db.orders.unshift(order);
       if (db.orders.length > 5000) db.orders.length = 5000;
       saveDB();
-      audit('order_created', { orderId: order.id, total });
+      audit('order_created', { orderId: order.id, total, promoCode: promoCode || null, promoDiscount });
       notifyAdmin(orderBillMessage(order,
         '🧾 Naya Order — OTT MARKET',
         `${payment} — payment baki hai (Pending)`, order.createdAt),
         { orderId: order.id, contact: order.contact }).catch(() => {});
-      return sendJSON(res, 201, { order: { id: order.id, name, contact, payment, items: orderItems, total } });
+      return sendJSON(res, 201, { order: { id: order.id, name, contact, payment, items: orderItems, subtotal, promoCode, promoDiscount, total } });
     }
 
     // ---------- Admin ----------
@@ -1238,6 +1407,25 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      // Promo codes (admin bot): list / banao-badlo / hatao
+      if (p === '/api/admin/relay/promos' && req.method === 'GET') {
+        return sendJSON(res, 200, { ok: true, promos: (db.promos || []).map(promoSummary) });
+      }
+      if (p === '/api/admin/relay/promo-create' && req.method === 'POST') {
+        const body = await readBody(req);
+        const result = savePromo(body);
+        if (result.error) return sendJSON(res, 400, { error: result.error });
+        audit('admin_relay_promo_saved', { code: result.promo.code });
+        return sendJSON(res, result.created ? 201 : 200, { ok: true, created: result.created, promo: promoSummary(result.promo) });
+      }
+      if (p === '/api/admin/relay/promo-delete' && req.method === 'POST') {
+        const body = await readBody(req);
+        const removed = deletePromo(body.code);
+        if (!removed) return sendJSON(res, 404, { error: 'Promo code not found.' });
+        audit('admin_relay_promo_deleted', { code: removed.code });
+        return sendJSON(res, 200, { ok: true, promo: promoSummary(removed) });
+      }
+
       return sendJSON(res, 404, { error: 'Not found' });
     }
 
@@ -1359,6 +1547,24 @@ const server = http.createServer(async (req, res) => {
         if (result.error) return sendJSON(res, 400, { error: result.error });
         audit('admin_order_status', { orderId: order.id, status: order.status });
         return sendJSON(res, 200, { order });
+      }
+      if (p === '/api/admin/promos' && req.method === 'GET') {
+        return sendJSON(res, 200, { promos: (db.promos || []).map(promoSummary) });
+      }
+      if (p === '/api/admin/promos' && req.method === 'POST') {
+        const body = await readBody(req);
+        const result = savePromo(body);
+        if (result.error) return sendJSON(res, 400, { error: result.error });
+        audit('admin_promo_saved', { code: result.promo.code });
+        return sendJSON(res, 200, { ok: true, created: result.created, promo: promoSummary(result.promo) });
+      }
+      const promoDelMatch = p.match(/^\/api\/admin\/promos\/([A-Za-z0-9_-]+)$/);
+      if (promoDelMatch && req.method === 'DELETE') {
+        if (!deletePromo(promoDelMatch[1])) {
+          return sendJSON(res, 404, { error: 'Promo code not found. Please refresh the page.' });
+        }
+        audit('admin_promo_deleted', { code: normalizePromoCode(promoDelMatch[1]) });
+        return sendJSON(res, 200, { ok: true });
       }
       return sendJSON(res, 404, { error: 'Not found' });
     }

@@ -19,6 +19,10 @@ function orderBotUsername() {
   return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(name) ? name : DEFAULT_ORDER_BOT_USERNAME;
 }
 let contactMode = 'mobile'; // 'mobile' ya 'telegram'
+// Applied promo: { code, discount, subtotal } — discount hamesha server se
+// aata hai, cart badle to server se dobara check hota hai.
+let appliedPromo = null;
+let promoCheckInFlight = false;
 
 const grid = document.getElementById('grid');
 const filtersEl = document.getElementById('filters');
@@ -359,6 +363,8 @@ function renderCart() {
   if (!entries.length) {
     box.innerHTML = '<p class="empty">Your cart is empty. Add a product 🙂</p>';
     document.getElementById('cartTotal').textContent = '₹0';
+    document.getElementById('cartBreakdown').classList.add('hidden');
+    if (appliedPromo) clearPromo('Cart is empty, so the promo code was removed.');
     return;
   }
   let total = 0;
@@ -373,11 +379,107 @@ function renderCart() {
       </div>
     </div>`;
   }).join('');
-  document.getElementById('cartTotal').textContent = money(total);
+  const breakdown = document.getElementById('cartBreakdown');
+  if (appliedPromo && appliedPromo.subtotal === total) {
+    document.getElementById('cartSubtotal').textContent = money(total);
+    document.getElementById('cartDiscountLabel').textContent = `Promo ${appliedPromo.code}`;
+    document.getElementById('cartDiscount').textContent = '−' + money(appliedPromo.discount);
+    breakdown.classList.remove('hidden');
+    document.getElementById('cartTotal').textContent = money(total - appliedPromo.discount);
+  } else {
+    breakdown.classList.add('hidden');
+    document.getElementById('cartTotal').textContent = money(total);
+    // Cart badal gaya hai: promo discount server se dobara check karo
+    if (appliedPromo) refreshPromo();
+  }
 }
 document.getElementById('cartItems').addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-qty]');
   if (btn) changeQty(btn.dataset.qty, Number(btn.dataset.delta));
+});
+
+// ---------- Promo code ----------
+function promoMessage(text, ok) {
+  const el = document.getElementById('promoMsg');
+  el.textContent = text || '';
+  el.className = 'promo-msg' + (text ? (ok ? ' ok' : ' err') : ' hidden');
+}
+function clearPromo(message) {
+  appliedPromo = null;
+  document.getElementById('promoCode').value = '';
+  document.getElementById('promoCode').disabled = false;
+  document.getElementById('promoApplyBtn').classList.remove('hidden');
+  document.getElementById('promoRemoveBtn').classList.add('hidden');
+  if (message) promoMessage(message, false);
+}
+async function checkPromoOnServer(code) {
+  const items = Object.entries(cart).map(([id, qty]) => ({ id, qty }));
+  const res = await fetch('/api/promo/validate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, items })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'This promo code is not valid.');
+  return data; // { code, discount, subtotal, total }
+}
+async function applyPromo() {
+  const input = document.getElementById('promoCode');
+  const code = input.value.trim().toUpperCase();
+  if (!code) { promoMessage('Please enter a promo code.', false); input.focus(); return; }
+  if (!Object.keys(cart).length) { promoMessage('Please add a product to your cart first.', false); return; }
+  const btn = document.getElementById('promoApplyBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = 'Checking...';
+  try {
+    const data = await checkPromoOnServer(code);
+    appliedPromo = { code: data.code, discount: data.discount, subtotal: data.subtotal };
+    input.value = data.code;
+    input.disabled = true;
+    btn.classList.add('hidden');
+    document.getElementById('promoRemoveBtn').classList.remove('hidden');
+    promoMessage(`✅ Promo applied! You saved ${money(data.discount)}.`, true);
+    renderCart();
+  } catch (err) {
+    appliedPromo = null;
+    promoMessage('❌ ' + err.message, false);
+    renderCart();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Apply';
+  }
+}
+// Cart badalne par applied promo ka discount server se fresh lo.
+// Code ab kaam na kare (expiry/limit/min order) to promo hata kar bata do.
+async function refreshPromo() {
+  if (!appliedPromo || promoCheckInFlight) return;
+  promoCheckInFlight = true;
+  const code = appliedPromo.code;
+  try {
+    const data = await checkPromoOnServer(code);
+    if (appliedPromo && appliedPromo.code === code) {
+      appliedPromo = { code: data.code, discount: data.discount, subtotal: data.subtotal };
+      promoMessage(`✅ Promo applied! You saved ${money(data.discount)}.`, true);
+      renderCart();
+    }
+  } catch (err) {
+    if (appliedPromo && appliedPromo.code === code) {
+      clearPromo('❌ ' + err.message);
+      renderCart();
+    }
+  } finally {
+    promoCheckInFlight = false;
+  }
+}
+document.getElementById('promoApplyBtn').addEventListener('click', applyPromo);
+document.getElementById('promoCode').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); applyPromo(); }
+});
+document.getElementById('promoRemoveBtn').addEventListener('click', () => {
+  clearPromo('');
+  promoMessage('Promo code removed.', true);
+  renderCart();
 });
 
 const drawer = document.getElementById('drawer');
@@ -505,6 +607,7 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
         payment: document.getElementById('custPayment').value,
         note: document.getElementById('custNote').value,
         website: document.getElementById('custWebsite').value,
+        promoCode: appliedPromo ? appliedPromo.code : '',
         items
       })
     });
@@ -512,7 +615,9 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     if (!res.ok) throw new Error(data.error || 'Order failed. Please try again.');
     const o = data.order;
     const lines = o.items.map((i) => `• ${i.name} (${i.plan}) x${i.qty} — ${money(i.price * i.qty)}`).join('\n');
-    const text = `Hello OTT MARKET! My order:\nOrder ID: ${o.id}\n${lines}\nTotal: ${money(o.total)}\nName: ${o.name}\nContact: ${o.contact}\nPayment: ${o.payment || ''}`;
+    const promoLine = o.promoCode && o.promoDiscount > 0
+      ? `\nSubtotal: ${money(o.subtotal)}\nPromo ${o.promoCode}: -${money(o.promoDiscount)}` : '';
+    const text = `Hello OTT MARKET! My order:\nOrder ID: ${o.id}\n${lines}${promoLine}\nTotal: ${money(o.total)}\nName: ${o.name}\nContact: ${o.contact}\nPayment: ${o.payment || ''}`;
     const payButton = storeConfig.telegramPaymentEnabled
       ? `<a class="btn primary full pay-link" href="https://t.me/${encodeURIComponent(storeConfig.telegramBotUsername)}?start=pay_${encodeURIComponent(o.id)}" target="_blank" rel="noopener">✈️ Pay on Telegram</a>
          <p class="pay-note">Tap the button and the Telegram bot will send you an invoice. Pay there with UPI or card. The money goes directly to the seller.</p>`
@@ -525,6 +630,7 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     result.innerHTML = `<div class="success">
       <p>✅ <b>Order received!</b></p>
       <p>Order ID: <b>${esc(o.id)}</b> · Total: <b>${money(o.total)}</b></p>
+      ${o.promoCode && o.promoDiscount > 0 ? `<p>🎟️ Promo <b>${esc(o.promoCode)}</b> applied — you saved <b>${money(o.promoDiscount)}</b> (Subtotal ${money(o.subtotal)}).</p>` : ''}
       <p>Contact: <b>${esc(o.contact)}</b></p>
       ${payButton}
       ${confirmButton}
@@ -548,6 +654,7 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
       }
     });
     cart = {};
+    clearPromo('');
     saveCart();
     e.target.reset();
     setContactMode('mobile');

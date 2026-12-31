@@ -134,3 +134,17 @@ footer a{color:#ffd166;font-weight:700}
 .contact-error{color:#ff6b81;font-size:14px;font-weight:700;margin-top:-6px}
 .hidden{display:none}
 .btn:disabled{opacity:.6;cursor:not-allowed}
+
+.promo-box{margin:14px 0 4px}
+.promo-box label{font-weight:800;font-size:14px;display:block;margin-bottom:8px}
+.promo-row{display:flex;gap:8px}
+.promo-row input{flex:1;min-width:0;background:var(--bg);border:1px dashed var(--border);color:var(--text);padding:12px 14px;border-radius:12px;font-size:16px;text-transform:uppercase}
+.promo-row button{background:#ffd166;color:#1a1a2e;border:0;padding:0 18px;border-radius:12px;font-weight:900;cursor:pointer}
+.promo-row button:disabled{opacity:.6;cursor:wait}
+#promoRemoveBtn{background:var(--card2);color:#ff6b81;border:1px solid var(--border)}
+.promo-msg{font-size:14px;font-weight:700;margin-top:8px}
+.promo-msg.ok{color:#2ee66b}
+.promo-msg.err{color:#ff6b81}
+.cart-breakdown{margin:12px 0 0;font-size:15px}
+.cart-breakdown div{display:flex;justify-content:space-between;padding:3px 0;color:var(--muted)}
+.cart-breakdown .discount-line{color:#2ee66b;font-weight:800}

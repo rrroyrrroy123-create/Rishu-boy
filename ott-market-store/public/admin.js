@@ -14,6 +14,7 @@ function showPanel() {
   document.getElementById('loginBox').classList.add('hidden');
   document.getElementById('panel').classList.remove('hidden');
   loadProducts();
+  loadPromos();
   loadOrders();
 }
 // Session khatm ho gaya ho to chup-chaap fail hone ki jagah login par wapas bhejo
@@ -249,7 +250,7 @@ async function loadOrders() {
       <span>
         <b>${esc(o.id)}</b> · ${esc(o.name)} · ${contactHtml(o.contact)}
         ${o.paymentStatus === 'paid' ? '<span class="paid">· PAID ✅</span>' : ''}<br>
-        <small>${(o.items || []).map((i) => `${esc(i.name)} x${esc(i.qty)}`).join(', ')} · <b>₹${esc(o.total)}</b> · ${esc(o.payment)} · ${esc(new Date(o.createdAt).toLocaleString('en-IN'))}</small>
+        <small>${(o.items || []).map((i) => `${esc(i.name)} x${esc(i.qty)}`).join(', ')} · <b>₹${esc(o.total)}</b>${o.promoCode && o.promoDiscount > 0 ? ` · 🎟️ ${esc(o.promoCode)} −₹${esc(o.promoDiscount)} (Subtotal ₹${esc(o.subtotal || o.total + o.promoDiscount)})` : ''} · ${esc(o.payment)} · ${esc(new Date(o.createdAt).toLocaleString('en-IN'))}</small>
         ${o.note ? `<br><small>Note: ${esc(o.note)}</small>` : ''}
       </span>
       <select data-order-status="${esc(o.id)}" aria-label="Order status">
@@ -281,6 +282,113 @@ document.getElementById('orderList').addEventListener('change', async (e) => {
   // fail hone par select purane status par wapas aa jayega
   loadOrders();
   loadProducts();
+});
+
+// ---------- Promo codes ----------
+let promosCache = [];
+function promoText(x) {
+  const off = x.type === 'percent' ? `${x.value}% OFF` : `₹${x.value} OFF`;
+  const parts = [off];
+  if (x.minOrder > 0) parts.push(`on orders ₹${x.minOrder}+`);
+  if (x.maxDiscount > 0) parts.push(`max ₹${x.maxDiscount}`);
+  parts.push(`used ${x.usedCount || 0}${x.useLimit > 0 ? `/${x.useLimit}` : ''} times`);
+  if (x.expiresAt) parts.push(`expires ${new Date(x.expiresAt).toLocaleDateString('en-IN')}`);
+  if (x.active === false) parts.push('OFF');
+  return parts.join(' · ');
+}
+async function loadPromos() {
+  const listEl = document.getElementById('promoList');
+  try {
+    const res = await fetch('/api/admin/promos', { headers: adminHeaders() });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    if (!res.ok) throw new Error('load fail');
+    const data = await res.json();
+    promosCache = Array.isArray(data.promos) ? data.promos : [];
+  } catch {
+    listEl.innerHTML = '<p class="danger">Could not load promo codes. Please refresh the page.</p>';
+    return;
+  }
+  listEl.innerHTML = promosCache.map((x) => `
+    <div class="row">
+      <span><b>🎟️ ${esc(x.code)}</b> · ${esc(promoText(x))}</span>
+      <span>
+        <button type="button" class="small-btn" data-promo-edit="${esc(x.code)}">Edit</button>
+        <button type="button" class="small-btn danger" data-promo-delete="${esc(x.code)}">Delete</button>
+      </span>
+    </div>`).join('') || '<p>No promo codes yet. Make your first code above.</p>';
+}
+function clearPromoForm() {
+  document.getElementById('promoForm').reset();
+  document.getElementById('promoMsg').textContent = '';
+}
+document.getElementById('promoClearBtn').addEventListener('click', clearPromoForm);
+document.getElementById('promoList').addEventListener('click', async (e) => {
+  const editBtn = e.target.closest('button[data-promo-edit]');
+  const deleteBtn = e.target.closest('button[data-promo-delete]');
+  if (editBtn) {
+    const x = promosCache.find((item) => item.code === editBtn.dataset.promoEdit);
+    if (!x) return;
+    document.getElementById('promoCodeInput').value = x.code;
+    document.getElementById('promoType').value = x.type;
+    document.getElementById('promoValue').value = x.value;
+    document.getElementById('promoMinOrder').value = x.minOrder || '';
+    document.getElementById('promoMaxDiscount').value = x.maxDiscount || '';
+    document.getElementById('promoUseLimit').value = x.useLimit || '';
+    document.getElementById('promoExpiry').value = x.expiresAt ? x.expiresAt.slice(0, 10) : '';
+    document.getElementById('promoActive').value = x.active === false ? '0' : '1';
+    document.getElementById('promoMsg').textContent = `✏️ You are editing "${x.code}" — save to update it.`;
+    document.getElementById('promoForm').scrollIntoView({ behavior: 'smooth' });
+  }
+  if (deleteBtn) {
+    if (!confirm(`Delete promo code "${deleteBtn.dataset.promoDelete}"? Customers will not be able to use it.`)) return;
+    try {
+      const res = await fetch('/api/admin/promos/' + encodeURIComponent(deleteBtn.dataset.promoDelete), {
+        method: 'DELETE', headers: adminHeaders()
+      });
+      if (res.status === 401 || res.status === 403) return sessionExpired();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) alert('❌ ' + (data.error || 'Delete failed.'));
+    } catch {
+      alert('❌ Delete failed. Please check your internet and try again.');
+    }
+    loadPromos();
+  }
+});
+document.getElementById('promoForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('promoSaveBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const expiry = document.getElementById('promoExpiry').value;
+  const body = {
+    code: document.getElementById('promoCodeInput').value.trim().toUpperCase(),
+    type: document.getElementById('promoType').value,
+    value: Number(document.getElementById('promoValue').value),
+    minOrder: Number(document.getElementById('promoMinOrder').value) || 0,
+    maxDiscount: Number(document.getElementById('promoMaxDiscount').value) || 0,
+    useLimit: Number(document.getElementById('promoUseLimit').value) || 0,
+    // Expiry date ke din ke aakhir tak code chalega
+    expiresAt: expiry ? new Date(expiry + 'T23:59:59+05:30').toISOString() : '',
+    active: document.getElementById('promoActive').value === '1'
+  };
+  try {
+    const res = await fetch('/api/admin/promos', {
+      method: 'POST', headers: adminHeaders(), body: JSON.stringify(body)
+    });
+    if (res.status === 401 || res.status === 403) return sessionExpired();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      document.getElementById('promoMsg').textContent = '❌ ' + (data.error || 'Save failed.');
+    } else {
+      clearPromoForm();
+      document.getElementById('promoMsg').textContent = `✅ Promo code ${data.promo.code} saved. Customers can use it at checkout.`;
+      loadPromos();
+    }
+  } catch {
+    document.getElementById('promoMsg').textContent = '❌ Save failed. Please check your internet and try again.';
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 checkSession();

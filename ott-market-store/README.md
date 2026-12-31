@@ -12,6 +12,7 @@ Frontend + backend dono included hain, payment seedha Telegram se hota hai.
 - **Telegram payment** — order ke baad customer ko "Telegram Par Payment Karo" button milta hai, bot invoice bhejta hai, UPI/card se payment Telegram ke andar hi ho jata hai, order apne aap **PAID** mark ho jata hai
 - **Backend API** — products aur orders server par save hote hain, total server khud calculate karta hai
 - **Admin panel** (`/admin.html`) — secure login, product add/edit/delete, orders aur payment status
+- **Promo codes** — checkout par promo code field, Apply karte hi discount aur naya total dikhta hai, galat code par saaf error. Sample code `WELCOME10` (10% off) ready hai. Admin panel ke **Promo Codes** hisse se naya code banao: naam, percent (%) ya flat ₹ discount, minimum order, max discount, expiry date aur use limit. Discount hamesha server par asli price se banta hai, bill/order notification mein promo aur discount dikhta hai
 - **Notification** — naya order aur payment aane par admin ko Telegram par message
 - Mobile friendly dark design
 

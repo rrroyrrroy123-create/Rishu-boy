@@ -6,8 +6,8 @@
 <meta name="robots" content="noindex, nofollow">
 <title>OTT MARKET — Admin Panel</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css?v=3">
-<link rel="stylesheet" href="admin.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="admin.css?v=4">
 </head>
 <body>
 <div class="wrap">
@@ -63,12 +63,37 @@
     </div>
 
     <div class="box">
+      <h2>🎟️ Promo Codes</h2>
+      <p class="page-sub">Make a code like WELCOME10. Customers enter it at checkout and get a discount.</p>
+      <form id="promoForm">
+        <input id="promoCodeInput" placeholder="Code name (like WELCOME10) *" required maxlength="30" aria-label="Promo code name">
+        <select id="promoType" aria-label="Discount type">
+          <option value="percent">Percent off (%)</option>
+          <option value="flat">Flat rupees off (₹)</option>
+        </select>
+        <input id="promoValue" type="number" min="1" step="1" placeholder="Discount value * (like 10)" required aria-label="Discount value">
+        <input id="promoMinOrder" type="number" min="0" step="1" placeholder="Minimum order ₹ (optional)" aria-label="Minimum order">
+        <input id="promoMaxDiscount" type="number" min="0" step="1" placeholder="Max discount ₹ (optional, percent only)" aria-label="Maximum discount">
+        <input id="promoUseLimit" type="number" min="0" step="1" placeholder="Use limit (optional, empty = unlimited)" aria-label="Use limit">
+        <input id="promoExpiry" type="date" aria-label="Expiry date">
+        <select id="promoActive" aria-label="Promo active">
+          <option value="1">Active — customers can use it</option>
+          <option value="0">Off — customers cannot use it</option>
+        </select>
+        <button class="btn primary" type="submit" id="promoSaveBtn">Save Promo Code</button>
+        <button class="small-btn" type="button" id="promoClearBtn">Clear Form (New Code)</button>
+      </form>
+      <p id="promoMsg" class="msg"></p>
+      <div id="promoList"></div>
+    </div>
+
+    <div class="box">
       <h2>🧾 Orders</h2>
       <button class="small-btn refresh" id="refreshOrders" type="button">🔄 Refresh</button>
       <div id="orderList"></div>
     </div>
   </div>
 </div>
-<script src="admin.js?v=3"></script>
+<script src="admin.js?v=4"></script>
 </body>
 </html>
