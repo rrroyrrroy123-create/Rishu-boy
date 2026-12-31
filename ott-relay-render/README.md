@@ -47,7 +47,12 @@ standalone banaya gaya hai. Kaam bilkul wahi hai:
    | `STORE_URL` | `https://ott-market-store.onrender.com` |
 
    Optional: `ROY_CHAT_ID` (default Roy ka id), `POLL_SECONDS` (default 10),
-   `STATE_FILE` (default `relay-state.json`).
+   `STATE_FILE` (default `relay-state.json`),
+   `OSINT_OTP_RELAY_SECRET` (Rishu OSINT website ke admin OTP ke liye alag
+   secret; website par wahi value `OTP_RELAY_SECRET` naam se. Set ho to
+   `POST /osint/admin-otp` sirf 6-digit OTP lekar @panalrishubot se Roy ke
+   private DM mein "🔎 Rishu OSINT — Admin Login OTP: …" bhejta hai — kisi
+   channel mein kabhi nahi. Set na ho to ye route band rehta hai.)
 3. Deploy karo. Log mein `ott relay started` aana chahiye.
 4. **Sleep rokne ke liye:** cron-job.org par is service ke URL
    (`https://<service>.onrender.com/healthz`) par har 5 minute ka ping lagao,

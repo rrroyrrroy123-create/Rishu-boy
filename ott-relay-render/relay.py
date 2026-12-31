@@ -28,6 +28,7 @@ Duplicate rokne ke liye bheji gayi notification id / OTP challenge id
 state file mein yaad rehti hai — dobara aaye to bhejo mat, sirf ack karo.
 Bhejna fail ho to ack nahi hota, agli poll mein phir try hoga.
 """
+import hmac
 import json
 import os
 import re
@@ -46,6 +47,9 @@ from zoneinfo import ZoneInfo
 #   ORDER_BOT_TOKEN          -> @Ottmarketorderbot (order bill / relay chat)
 #   ADMIN_OTP_RELAY_SECRET   -> store server par set wahi relay secret
 #   STORE_URL                -> https://ott-market-store.onrender.com
+# Optional: OSINT_OTP_RELAY_SECRET -> Rishu OSINT website ka admin OTP
+#   bhejne ke liye alag secret (website par OTP_RELAY_SECRET naam se wahi
+#   value). Set na ho to /osint/admin-otp band rehta hai, relay chalta hai.
 # Optional: ROY_CHAT_ID, STATE_FILE, POLL_SECONDS, PORT (Render khud deta hai)
 OTP_BOT = "otp"
 ORDER_BOT = "order"
@@ -1415,22 +1419,81 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll
     return True
 
 
+# ---------- Rishu OSINT admin OTP (inbound, secret-protected) ----------
+# OSINT website (Railway) admin password sahi hone par yahan sirf 6-digit
+# OTP bhejti hai; hum use @panalrishubot se Roy ke private DM mein bhejte
+# hain — kisi channel/group mein kabhi nahi. Caller chat_id ya message
+# text nahi chun sakta: destination aur format yahin fixed hai, taaki
+# secret leak ho jaye tab bhi isse generic spam nahi bheja ja sake.
+OSINT_OTP_MAX = 5            # 10 minute mein zyada se zyada itne OTP
+OSINT_OTP_WINDOW = 600
+_osint_otp_hits = []         # timestamps, sirf memory mein
+
+
+def osint_otp_secret():
+    return (os.environ.get("OSINT_OTP_RELAY_SECRET") or "").strip()
+
+
+def handle_osint_otp(header_secret, raw_body, send_fn=None, now=None):
+    """POST /osint/admin-otp ka core. Wapas (http_code, dict).
+    OTP/secret kabhi log ya response mein nahi jata."""
+    global _osint_otp_hits
+    now = time.time() if now is None else now
+    expected = osint_otp_secret()
+    if not expected:
+        return 503, {"ok": False, "error": "otp relay not configured"}
+    if not hmac.compare_digest(str(header_secret or ""), expected):
+        return 401, {"ok": False, "error": "unauthorized"}
+    try:
+        otp = str(json.loads(raw_body or b"{}").get("otp", ""))
+    except Exception:
+        otp = ""
+    if not re.fullmatch(r"[0-9]{6}", otp):
+        return 400, {"ok": False, "error": "otp must be 6 digits"}
+    with _state_lock:
+        _osint_otp_hits = [t for t in _osint_otp_hits if now - t < OSINT_OTP_WINDOW]
+        if len(_osint_otp_hits) >= OSINT_OTP_MAX:
+            return 429, {"ok": False, "error": "too many otp requests, wait a bit"}
+        _osint_otp_hits.append(now)
+    text = ("🔎 Rishu OSINT — Admin Login OTP: %s (5 minute valid). "
+            "Agar tumne login nahi kiya to kisi ko mat do." % otp)
+    try:
+        (send_fn or (lambda t: send_telegram(OTP_BOT, t)))(text)
+    except Exception as err:
+        print("osint otp send failed err=%s" % type(err).__name__, flush=True)
+        return 502, {"ok": False, "error": "telegram send failed"}
+    print("osint otp sent", flush=True)
+    return 200, {"ok": True}
+
+
 class _HealthHandler(BaseHTTPRequestHandler):
     """Render health check / cron-job.org ping ke liye chhota sa jawab.
-    Koi secret, state ya customer data kabhi nahi dikhata."""
+    Koi secret, state ya customer data kabhi nahi dikhata.
+    Ek hi POST route hai: /osint/admin-otp (upar dekho)."""
+
+    def _reply(self, code, body, ctype="text/plain"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         if self.path.split("?")[0] in ("/", "/healthz"):
-            body = b"ok"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._reply(200, b"ok")
         else:
-            self.send_response(404)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._reply(404, b"")
+
+    def do_POST(self):
+        if self.path.split("?")[0] != "/osint/admin-otp":
+            return self._reply(404, b"")
+        try:
+            length = min(int(self.headers.get("Content-Length") or 0), 4096)
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(length) if length > 0 else b""
+        code, obj = handle_osint_otp(self.headers.get("x-osint-otp-secret"), raw)
+        self._reply(code, json.dumps(obj).encode(), "application/json")
 
     def log_message(self, *args):
         pass  # ping ke log se log bharna nahi hai

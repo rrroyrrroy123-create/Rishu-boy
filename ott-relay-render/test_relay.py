@@ -405,5 +405,38 @@ except urllib.error.HTTPError as err:
     check("health server dusra path 404", err.code == 404)
 server.shutdown()
 
+# ---- 9. Rishu OSINT admin OTP endpoint ----
+os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
+code, _ = relay.handle_osint_otp("kuch-bhi", b'{"otp":"123456"}',
+                                 send_fn=lambda t: None)
+check("osint otp: secret set na ho to 503 (band)", code == 503)
+os.environ["OSINT_OTP_RELAY_SECRET"] = "test-osint-secret"
+relay._osint_otp_hits = []
+osint_sent = []
+code, _ = relay.handle_osint_otp("galat", b'{"otp":"123456"}',
+                                 send_fn=osint_sent.append)
+check("osint otp: galat secret 401, kuch nahi gaya",
+      code == 401 and not osint_sent)
+code, _ = relay.handle_osint_otp("test-osint-secret", b'{"otp":"abc"}',
+                                 send_fn=osint_sent.append)
+check("osint otp: 6-digit na ho to 400", code == 400 and not osint_sent)
+code, obj = relay.handle_osint_otp(
+    "test-osint-secret",
+    b'{"otp":"123456","chat_id":-100999,"text":"spam"}',
+    send_fn=osint_sent.append)
+check("osint otp: sahi secret par fixed format gaya",
+      code == 200 and obj.get("ok") is True and len(osint_sent) == 1 and
+      osint_sent[0] == "🔎 Rishu OSINT — Admin Login OTP: 123456 "
+                       "(5 minute valid). Agar tumne login nahi kiya to "
+                       "kisi ko mat do.")
+for _ in range(4):
+    relay.handle_osint_otp("test-osint-secret", b'{"otp":"123456"}',
+                           send_fn=osint_sent.append)
+code, _ = relay.handle_osint_otp("test-osint-secret", b'{"otp":"123456"}',
+                                 send_fn=osint_sent.append)
+check("osint otp: rate limit (5/10min) par 429", code == 429)
+os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
+relay._osint_otp_hits = []
+
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)
