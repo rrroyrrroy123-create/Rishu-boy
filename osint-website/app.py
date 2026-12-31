@@ -457,31 +457,31 @@ def encrypt_backup(payload):
 def decrypt_backup(raw):
     """Envelope bytes -> payload dict. Galat key/file par ValueError."""
     if not BACKUP_KEY:
-        raise ValueError("BACKUP_KEY env set nahi hai.")
+        raise ValueError("BACKUP_KEY is not set.")
     try:
         env = json.loads(raw.decode())
         nonce = base64.b64decode(env["nonce"], validate=True)
         mac = base64.b64decode(env["mac"], validate=True)
         cipher = base64.b64decode(env["data"], validate=True)
     except Exception:
-        raise ValueError("Ye sahi Rishu OSINT backup file nahi lagti.")
+        raise ValueError("This does not look like a valid Rishu OSINT backup file.")
     enc_key, mac_key = _backup_keys()
     expected = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
     if len(nonce) != 12 or not hmac.compare_digest(mac, expected):
-        raise ValueError("Backup verify nahi hua (galat key ya file badli hui hai).")
+        raise ValueError("Backup verification failed (wrong key or the file was changed).")
     try:
         return json.loads(gzip.decompress(_chacha20(enc_key, nonce, cipher)))
     except Exception:
-        raise ValueError("Backup khul nahi paya.")
+        raise ValueError("The backup could not be opened.")
 
 def send_backup(reason):
     """Poora data (users, wallet, lookups/history, settings, connected
     APIs) encrypted karke relay ko do; relay @panalrishubot se sirf Roy
     ke private DM mein file bhejta hai. Wapas (ok, message)."""
     if not BACKUP_KEY:
-        return False, "Backup band hai: BACKUP_KEY env set nahi hai."
+        return False, "Backup is off: BACKUP_KEY is not set."
     if not OTP_RELAY_SECRET:
-        return False, "Backup band hai: OTP_RELAY_SECRET env set nahi hai."
+        return False, "Backup is off: OTP_RELAY_SECRET is not set."
     ist_now = datetime.now(IST)
     with LOCK:
         d = json.loads(json.dumps(load()))
@@ -507,9 +507,9 @@ def send_backup(reason):
             result = json.loads(r.read().decode())
     except Exception as e:
         print("backup send failed:", type(e).__name__, flush=True)
-        return False, "Backup Telegram par bhej nahi paya. Thodi der baad try karo."
+        return False, "The backup could not be sent on Telegram. Please try again in a little while."
     if result.get("ok") is not True:
-        return False, "Backup Telegram par bhej nahi paya. Thodi der baad try karo."
+        return False, "The backup could not be sent on Telegram. Please try again in a little while."
     with LOCK:
         d = load()
         d["backup_meta"] = {"last_backup_ist": payload["created_ist"],
@@ -518,7 +518,7 @@ def send_backup(reason):
                             "message_id": result.get("message_id")}
         save(d)
     print("backup sent reason=%s bytes=%d" % (reason, len(content)), flush=True)
-    return True, ("Encrypted backup Telegram par bhej diya (%s). "
+    return True, ("Encrypted backup sent on Telegram (%s). "
                   "File: %s" % (payload["created_ist"], filename))
 
 
@@ -554,7 +554,7 @@ def auto_restore_if_empty():
         payload = decrypt_backup(raw)
         new_data = payload["data"]
         if _is_empty_db(new_data) or not isinstance(new_data.get("users"), list):
-            raise ValueError("backup bhi khali hai")
+            raise ValueError("backup is also empty")
     except Exception as e:
         print("auto-restore nahi hua:", type(e).__name__, flush=True)
         return False
@@ -1518,17 +1518,17 @@ document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter
             if not ch or ch["exp"] < time.time():
                 _admin_challenges.pop(cid, None)
                 return self.redirect("/admin?err=" + quote(
-                    "OTP expire ho gaya. Dobara login karo."))
-            body = f"""<div class="box"><h2>Telegram OTP dalo</h2>
+                    "The OTP has expired. Please log in again."))
+            body = f"""<div class="box"><h2>Enter Telegram OTP</h2>
 {f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
-<p class="small">6-digit OTP tumhare Telegram par bheja gaya hai.
-Ye 5 minute mein expire ho jayega.</p>
+<p class="small">A 6-digit OTP has been sent to your Telegram.
+It will expire in 5 minutes.</p>
 <form method="post" action="/admin/login/otp">
 <input type="hidden" name="cid" value="{esc(cid)}">
 <label>OTP<input name="otp" inputmode="numeric" autocomplete="one-time-code"
 pattern="[0-9]{{6}}" maxlength="6" required autofocus></label>
 <button class="btn" style="width:100%">Verify &amp; Login</button></form>
-<p class="small">OTP nahi aaya? <a href="/admin">Dobara login karke naya OTP mangao.</a></p></div>"""
+<p class="small">Did not receive the OTP? <a href="/admin">Log in again to get a new OTP.</a></p></div>"""
             return self.send_html(page("Admin OTP", body, d, None))
         if path == "/admin/logout":
             return self.redirect("/admin", "admin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
@@ -1579,7 +1579,7 @@ pattern="[0-9]{{6}}" maxlength="6" required autofocus></label>
             f"<tr><td>{esc(x.get('time_ist') or x.get('time',''))}</td>"
             f"<td>{esc(x.get('method',''))}</td><td>{esc(x.get('ip',''))}</td></tr>"
             for x in reversed((d.get("admin_logins") or [])[-20:])) or \
-            '<tr><td colspan="3">Abhi tak koi admin login record nahi hai.</td></tr>'
+            '<tr><td colspan="3">No admin login has been recorded yet.</td></tr>'
         return f"""<h1>Admin panel</h1>
 <p class="small">{len(d['users'])} users · wallet total {fmt_money(total_wallet)} ·
 {len(pending)} pending top-ups · {d['lookups']} successful lookups ·
@@ -1624,29 +1624,30 @@ The key is stored on the server only, masked here, and never shown to users.</p>
 <label>Instagram link<input name="instagram" value="{esc(s.get('instagram',''))}"></label></div>
 <button class="btn">Save settings</button></form>
 <h2>🛡️ Admin login record</h2>
-<p class="small">Har successful admin login yahan date/time (IST) ke saath record hota hai.</p>
-<table><tr><th>Date / Time (IST)</th><th>Tareeka</th><th>IP</th></tr>{admin_login_rows}</table>
+<p class="small">Every successful admin login is recorded here with the date and time (IST).</p>
+<table><tr><th>Date / Time (IST)</th><th>Method</th><th>IP</th></tr>{admin_login_rows}</table>
 <h2>🔐 Backup &amp; Restore</h2>
 <div class="card">
-<p class="small">Roz subah <b>3:00 AM IST</b> poora data (users, wallet, lookups,
-settings, connected APIs) <b>encrypted</b> file bankar tumhare Telegram
-(@panalrishubot) ke private DM mein jata hai — kisi channel/group mein nahi.
-File par website URL aur date saaf likha hota hai taaki pehchan ho.
-Latest backup DM mein <b>pin</b> bhi rehta hai: agar database kabhi
-khali/naya ho jaye to website <b>khud auto-restore</b> kar legi, tumhe
-kuch nahi karna.</p>
-<p class="small">Last backup: <b>{esc((d.get('backup_meta') or {}).get('last_backup_ist') or 'abhi tak nahi')}</b>
+<p class="small">Every day at <b>3:00 AM IST</b>, all data (users, wallets, lookups,
+settings and connected APIs) is sent as an <b>encrypted</b> file to your
+private Telegram DM — never to any channel or group.
+The file name clearly shows the website and date so it is easy to identify.
+The latest backup also stays <b>pinned</b> in the DM: if the database ever
+becomes empty or new, the website will <b>auto-restore</b> it by itself.
+You do not need to do anything.</p>
+<p class="small">Last backup: <b>{esc((d.get('backup_meta') or {}).get('last_backup_ist') or 'none yet')}</b>
 · Backup system: <b>{'ON' if BACKUP_KEY and OTP_RELAY_SECRET else 'OFF (env missing)'}</b></p>
 <form method="post" action="/admin/backup-now">
-<button class="btn">📤 Backup now (Telegram DM mein bhejo)</button></form>
+<button class="btn">📤 Backup now (send to Telegram DM)</button></form>
 <h3>Restore</h3>
-<p class="small">Telegram se backup file download karke yahan upload karo aur
-box mein <b>RESTORE</b> likho. Restore se pehle current data ka ek backup
-bhi Telegram DM mein bhej diya jayega. Dhyan do: restore purana data
-wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
+<p class="small">Download the backup file from Telegram, upload it here and
+type <b>RESTORE</b> in the box. Before restoring, a backup of the current
+data will also be sent to your Telegram DM. Please note: restoring brings
+back the old data, and any newer users or wallet changes after that
+backup will be removed.</p>
 <form method="post" action="/admin/backup-restore" enctype="multipart/form-data">
 <label>Backup file (.enc.json)<input type="file" name="backup_file" required></label>
-<label>Pakka karne ke liye RESTORE likho<input name="confirm" required placeholder="RESTORE"></label>
+<label>Type RESTORE to confirm<input name="confirm" required placeholder="RESTORE"></label>
 <button class="btn btn2">Restore backup</button></form>
 </div>"""
 
@@ -1660,7 +1661,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
         except ValueError:
             length = 0
         if length <= 0 or length > 20 * 1024 * 1024:
-            return self.redirect("/admin?msg=" + quote("Backup file size sahi nahi hai."))
+            return self.redirect("/admin?msg=" + quote("The backup file size is not valid."))
         raw = self.rfile.read(length)
         ctype = self.headers.get("Content-Type", "")
         boundary = ctype.split("boundary=", 1)[-1].strip().strip('"')
@@ -1675,17 +1676,17 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                     fields[m.group(1).decode()] = body.rstrip(b"\r\n-")
         if fields.get("confirm", b"").decode(errors="ignore").strip() != "RESTORE":
             return self.redirect("/admin?msg=" + quote(
-                "Restore nahi hua: pakka karne ke liye RESTORE likhna tha."))
+                "Restore not done: you must type RESTORE to confirm."))
         try:
             payload = decrypt_backup(fields.get("backup_file", b""))
             new_data = payload["data"]
             if not (isinstance(new_data, dict)
                     and isinstance(new_data.get("users"), list)
                     and isinstance(new_data.get("settings"), dict)):
-                raise ValueError("Backup ke andar data sahi nahi hai.")
+                raise ValueError("The data inside the backup is not valid.")
         except Exception as e:
             return self.redirect("/admin?msg=" + quote(
-                "Restore nahi hua: %s" % (str(e) or "file galat hai.")))
+                "Restore not done: %s" % (str(e) or "the file is invalid.")))
         ok, _pre = send_backup("pre-restore")
         with LOCK:
             normalize(new_data)
@@ -1693,9 +1694,9 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
                 "last_restore_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
                 "restored_from": payload.get("created_ist", "")}
             save(new_data)
-        note = "" if ok else " (Dhyan: pre-restore backup bhej nahi paya.)"
+        note = "" if ok else " (Note: the pre-restore backup could not be sent.)"
         return self.redirect("/admin?msg=" + quote(
-            "Restore ho gaya. Backup date: %s. Users: %d.%s" % (
+            "Restore complete. Backup date: %s. Users: %d.%s" % (
                 payload.get("created_ist", "?"),
                 len(new_data.get("users", [])), note)))
 
@@ -1880,7 +1881,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
         if path == "/admin/login":
             if not _admin_rate_ok(self.client_ip()):
                 return self.redirect("/admin?err=" + quote(
-                    "Bahut zyada login try ho gaye. 10 minute ruk kar try karo."))
+                    "Too many login attempts. Please wait 10 minutes and try again."))
             if not (ADMIN_PASSWORD and
                     hmac.compare_digest(str(f.get("id", "")), ADMIN_USER) and
                     hmac.compare_digest(str(f.get("password", "")), ADMIN_PASSWORD)):
@@ -1889,14 +1890,14 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
             if not OTP_RELAY_SECRET:
                 # OTP setup abhi nahi hua: purana password-only login,
                 # taaki admin lock na ho. Secret set hote hi OTP lazmi hai.
-                record_admin_login("password (OTP setup nahi tha)",
+                record_admin_login("password only (OTP not set up)",
                                    self.client_ip())
                 return self.redirect("/admin",
                                      self.admin_session_cookie())
             cid = _new_admin_challenge()
             if not cid:
                 return self.redirect("/admin?err=" + quote(
-                    "OTP Telegram par bhej nahi paya. Ek minute baad dobara login try karo."))
+                    "The OTP could not be sent on Telegram. Please try logging in again after a minute."))
             return self.redirect("/admin/otp?cid=" + quote(cid))
         if path == "/admin/login/otp":
             cid = str(f.get("cid", ""))
@@ -1904,7 +1905,7 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
             if not ch or ch["exp"] < time.time():
                 _admin_challenges.pop(cid, None)
                 return self.redirect("/admin?err=" + quote(
-                    "OTP expire ho gaya. Dobara login karo."))
+                    "The OTP has expired. Please log in again."))
             otp = re.sub(r"\s", "", str(f.get("otp", "")))
             if hmac.compare_digest(_otp_hash(cid, otp), ch["hash"]):
                 _admin_challenges.pop(cid, None)
@@ -1916,9 +1917,9 @@ wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
             if ch["tries"] >= OTP_MAX_TRIES:
                 _admin_challenges.pop(cid, None)
                 return self.redirect("/admin?err=" + quote(
-                    "3 baar galat OTP. Dobara login karke naya OTP mangao."))
+                    "Wrong OTP 3 times. Please log in again to get a new OTP."))
             return self.redirect("/admin/otp?cid=" + quote(cid) + "&err=" +
-                                 quote("Galat OTP. Dobara dalo."))
+                                 quote("Wrong OTP. Please try again."))
         if path.startswith("/admin/"):
             if not self.admin():
                 return self.redirect("/admin")
