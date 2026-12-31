@@ -552,6 +552,7 @@ def send_backup(reason):
                      "destination": destination})
         if destination == "channel":
             meta["storage_channel"] = True
+            meta["storage_channel_index_v2"] = True
         d["backup_meta"] = meta
         save(d)
     print("backup sent reason=%s destination=%s bytes=%d"
@@ -635,9 +636,9 @@ def _backup_scheduler():
                     continue
                 # Storage channel shift: channel par pehla backup turant
                 # jaye (3 baje ka wait nahi). Channel par pahunchte hi
-                # backup_meta.storage_channel set ho jata hai, fir ye
+                # backup_meta.storage_channel_index_v2 set ho jata hai, fir ye
                 # dobara nahi chalta. Fail ho to 30 minute baad try.
-                if (not meta.get("storage_channel")
+                if (not meta.get("storage_channel_index_v2")
                         and time.time() - _backup_last_attempt >= 1800):
                     _backup_last_attempt = time.time()
                     ok, _msg = send_backup("storage-shift")
