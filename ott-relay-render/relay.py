@@ -1520,7 +1520,8 @@ _BACKUP_NAME_RE = re.compile(
     r"^rishu-osint-backup-\d{8}-\d{4}-IST\.enc\.json$")
 
 
-def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None):
+def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None,
+                        pin_fn=None):
     """POST /osint/backup ka core. Wapas (http_code, dict)."""
     global _osint_backup_hits
     now = time.time() if now is None else now
@@ -1534,6 +1535,8 @@ def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None):
         filename = str(payload.get("filename", ""))
         content = base64.b64decode(str(payload.get("content_b64", "")),
                                    validate=True)
+        counts = payload.get("counts") or {}
+        users_count = counts.get("users") if isinstance(counts, dict) else None
     except Exception:
         return 400, {"ok": False, "error": "bad backup payload"}
     if not _BACKUP_NAME_RE.match(filename):
@@ -1561,8 +1564,84 @@ def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None):
         print("osint backup send failed err=%s" % type(err).__name__, flush=True)
         return 502, {"ok": False, "error": "telegram send failed"}
     print("osint backup sent bytes=%d" % len(content), flush=True)
-    return 200, {"ok": True,
-                 "message_id": (result or {}).get("message_id")}
+    # Auto-restore ke liye latest achha backup Roy ke DM mein PIN kar do:
+    # pin Telegram par rehta hai (Railway/Render dono ke bahar), isliye
+    # database khali ho jaye to website relay se secret ke saath pinned
+    # file wapas le sakti hai. Khali DB wala backup (users=0) pin nahi
+    # hota, taaki achha backup usse dab na jaye. Pin fail ho to bhi
+    # backup gaya hua hai, sirf auto-restore purane pin par rahega.
+    message_id = (result or {}).get("message_id")
+    pinned = False
+    if message_id and users_count != 0:
+        try:
+            (pin_fn or (lambda mid: telegram_call(OTP_BOT, "pinChatMessage", {
+                "chat_id": ROY_CHAT_ID, "message_id": mid,
+                "disable_notification": True})))(message_id)
+            pinned = True
+        except Exception as err:
+            print("osint backup pin failed err=%s" % type(err).__name__,
+                  flush=True)
+    return 200, {"ok": True, "message_id": message_id, "pinned": pinned}
+
+
+OSINT_LATEST_MAX = 10            # ek ghante mein itni baar latest manga ja sakta hai
+_osint_latest_hits = []
+
+
+def _fetch_pinned_backup():
+    """Roy ke DM mein pinned backup file Telegram se wapas lao.
+    Wapas (filename, content_bytes) ya None. Token/content log nahi hota."""
+    chat = telegram_call(OTP_BOT, "getChat",
+                         {"chat_id": ROY_CHAT_ID}).get("result") or {}
+    doc = ((chat.get("pinned_message") or {}).get("document") or {})
+    filename = str(doc.get("file_name", ""))
+    file_id = doc.get("file_id")
+    if not file_id or not _BACKUP_NAME_RE.match(filename):
+        return None
+    info = telegram_call(OTP_BOT, "getFile",
+                         {"file_id": file_id}).get("result") or {}
+    file_path = str(info.get("file_path", ""))
+    if not file_path or ".." in file_path:
+        return None
+    token = bot_token(OTP_BOT)
+    req = urllib.request.Request(
+        "https://api.telegram.org/file/bot%s/%s" % (token, file_path))
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        content = resp.read(OSINT_BACKUP_MAX_BYTES + 1)
+    if not content or len(content) > OSINT_BACKUP_MAX_BYTES:
+        return None
+    return filename, content
+
+
+def handle_osint_backup_latest(header_secret, fetch_fn=None, now=None):
+    """GET /osint/backup/latest ka core: sirf sahi secret par pinned
+    encrypted backup wapas. Website DB khali hone par auto-restore ke
+    liye ye mangti hai; decrypt website par hi hota hai (key yahan nahi)."""
+    global _osint_latest_hits
+    now = time.time() if now is None else now
+    expected = osint_otp_secret()
+    if not expected:
+        return 503, {"ok": False, "error": "backup relay not configured"}
+    if not hmac.compare_digest(str(header_secret or ""), expected):
+        return 401, {"ok": False, "error": "unauthorized"}
+    with _state_lock:
+        _osint_latest_hits = [t for t in _osint_latest_hits
+                              if now - t < OSINT_BACKUP_WINDOW]
+        if len(_osint_latest_hits) >= OSINT_LATEST_MAX:
+            return 429, {"ok": False, "error": "too many requests, wait a bit"}
+        _osint_latest_hits.append(now)
+    try:
+        found = (fetch_fn or _fetch_pinned_backup)()
+    except Exception as err:
+        print("osint backup latest failed err=%s" % type(err).__name__,
+              flush=True)
+        return 502, {"ok": False, "error": "telegram fetch failed"}
+    if not found:
+        return 404, {"ok": False, "error": "no pinned backup yet"}
+    filename, content = found
+    print("osint backup latest served bytes=%d" % len(content), flush=True)
+    return 200, {"ok": True, "filename": filename,
+                 "content_b64": base64.b64encode(content).decode()}
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
@@ -1578,8 +1657,13 @@ class _HealthHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.split("?")[0] in ("/", "/healthz"):
+        route = self.path.split("?")[0]
+        if route in ("/", "/healthz"):
             self._reply(200, b"ok")
+        elif route == "/osint/backup/latest":
+            code, obj = handle_osint_backup_latest(
+                self.headers.get("x-osint-otp-secret"))
+            self._reply(code, json.dumps(obj).encode(), "application/json")
         else:
             self._reply(404, b"")
 

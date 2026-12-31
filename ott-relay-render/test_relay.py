@@ -469,5 +469,37 @@ check("osint backup: galat filename 400", code == 400 and len(backup_sent) == 1)
 os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
 relay._osint_backup_hits = []
 
+
+# ---- 11. Auto-restore: pin + latest ----
+os.environ["OSINT_OTP_RELAY_SECRET"] = "test-osint-secret"
+relay._osint_backup_hits = []; relay._osint_latest_hits = []
+pins = []
+_body2 = json.dumps({"filename": "rishu-osint-backup-20261231-0300-IST.enc.json",
+                     "counts": {"users": 4},
+                     "content_b64": _b64.b64encode(b"enc-data").decode()}).encode()
+code, obj = relay.handle_osint_backup("test-osint-secret", _body2,
+                                      send_fn=_fake_doc, pin_fn=pins.append)
+check("auto-restore: achha backup pin hua", code == 200 and obj.get("pinned") is True and pins == [4242])
+_body3 = json.dumps({"filename": "rishu-osint-backup-20261231-0400-IST.enc.json",
+                     "counts": {"users": 0},
+                     "content_b64": _b64.b64encode(b"empty").decode()}).encode()
+code, obj = relay.handle_osint_backup("test-osint-secret", _body3,
+                                      send_fn=_fake_doc, pin_fn=pins.append)
+check("auto-restore: khali backup pin nahi hua (achha backup safe)",
+      code == 200 and obj.get("pinned") is False and pins == [4242])
+code, _ = relay.handle_osint_backup_latest(
+    "galat", fetch_fn=lambda: ("rishu-osint-backup-20261231-0300-IST.enc.json", b"enc-data"))
+check("auto-restore latest: galat secret 401", code == 401)
+code, obj = relay.handle_osint_backup_latest(
+    "test-osint-secret",
+    fetch_fn=lambda: ("rishu-osint-backup-20261231-0300-IST.enc.json", b"enc-data"))
+check("auto-restore latest: sahi secret par pinned file mili",
+      code == 200 and _b64.b64decode(obj["content_b64"]) == b"enc-data")
+code, _ = relay.handle_osint_backup_latest("test-osint-secret",
+                                           fetch_fn=lambda: None)
+check("auto-restore latest: pin na ho to 404", code == 404)
+os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
+relay._osint_backup_hits = []; relay._osint_latest_hits = []
+
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)
