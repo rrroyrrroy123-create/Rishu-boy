@@ -118,26 +118,42 @@ async function main() {
   // Guest checkout abhi bhi chalta hai (toggle OFF)
   const guestOrder = await req('POST', '/api/orders', {
     body: {
-      name: 'Guest Buyer', contact: '9812045673', payment: 'UPI',
+      name: 'Guest Buyer', contact: '9812045673', telegramId: 'guestbuyer', payment: 'UPI',
       items: [{ id: 'prime', qty: 1 }]
     }
   });
   check('guest order ok', guestOrder.status === 201, JSON.stringify(guestOrder.json));
+  check('telegramId bina @ ke normalize', guestOrder.json.order.telegramId === '@guestbuyer');
   check('guest order UPI QR mila', !!(guestOrder.json.upi && guestOrder.json.upi.qr.startsWith('data:image/png')));
   check('upi link amount prefilled', /am=99\.00/.test(guestOrder.json.upi.upiLink));
   check('order response me payee name plain field nahi', !('upiPayeeName' in (guestOrder.json.upi || {})) && !('upiId' in (guestOrder.json.upi || {})));
+
+  // Telegram ID required: missing/galat par order nahi banega
+  for (const [label, tg] of [['missing', undefined], ['chhota', '@ab'], ['digit se shuru', '@1abcde'],
+      ['space wala', '@real user'], ['symbol wala', '@real-user'], ['sirf @', '@']]) {
+    const bad = await req('POST', '/api/orders', {
+      body: {
+        name: 'Guest Buyer', contact: '9812045673', payment: 'UPI',
+        ...(tg !== undefined ? { telegramId: tg } : {}),
+        items: [{ id: 'prime', qty: 1 }]
+      }
+    });
+    check(`telegramId ${label} reject`, bad.status === 400 && /Telegram ID/.test(bad.json.error || ''),
+      JSON.stringify(bad.json));
+  }
 
   // Logged-in order account se juda
   const myOrder = await req('POST', '/api/orders', {
     cookie: custCookie,
     body: {
-      name: 'Real User', contact: '7654098123', payment: 'UPI', promoCode: 'WELCOME10',
+      name: 'Real User', contact: '7654098123', telegramId: '@realuser_tg', payment: 'UPI', promoCode: 'WELCOME10',
       items: [{ id: 'netflix', qty: 1 }]
     }
   });
   check('account order ok + promo', myOrder.status === 201 && myOrder.json.order.total === 135, JSON.stringify(myOrder.json));
   const myOrders = await req('GET', '/api/auth/orders', { cookie: custCookie });
   check('my orders me record', myOrders.json.orders.length === 1 && myOrders.json.orders[0].id === myOrder.json.order.id);
+  check('account history me telegramId', myOrders.json.orders[0].telegramId === '@realuser_tg');
   const payInfo = await req('GET', `/api/auth/orders/${myOrder.json.order.id}/payment`, { cookie: custCookie });
   check('account se dobara QR', payInfo.status === 200 && !!payInfo.json.payment.qr);
 
@@ -165,6 +181,11 @@ async function main() {
   check('bill me website/email/utr/amount', !!upiBill &&
     upiBill.text.includes('OTT MARKET') && upiBill.text.includes('123456789012') &&
     upiBill.text.includes('₹135') && upiBill.text.includes('@gmail.com'));
+  check('upi bill me Telegram ID line', !!upiBill &&
+    upiBill.text.includes('Telegram ID: @realuser_tg') && upiBill.telegramId === '@realuser_tg');
+  const normalBill = (pending.json.pending || []).find((n) => n.orderId === guestOrder.json.order.id);
+  check('normal bill me Telegram ID line', !!normalBill &&
+    normalBill.text.includes('Telegram ID: @guestbuyer') && normalBill.telegramId === '@guestbuyer');
 
   // Telegram button approve (relay decide) + double approve block
   const decide = await req('POST', '/api/admin/relay/payment-decide', {
@@ -220,6 +241,10 @@ async function main() {
     !JSON.stringify(saveSettings.json).includes('re_test_key_value'));
   const dbRaw = fs.readFileSync(path.join(dataDir, 'db.json'), 'utf8');
   check('db me secret plain nahi', !dbRaw.includes('test-google-secret-value') && !dbRaw.includes('re_test_key_value'));
+  const adminOrders = await req('GET', '/api/admin/orders', { cookie: adminCookie });
+  check('admin orders me telegramId', adminOrders.json.orders.some((o) => o.telegramId === '@realuser_tg'));
+  const relayOrders = await req('GET', '/api/admin/relay/orders?limit=10', { headers: relayHeaders });
+  check('relay orders summary me telegramId', relayOrders.json.orders.some((o) => o.telegramId === '@realuser_tg'));
   const customers = await req('GET', '/api/admin/customers', { cookie: adminCookie });
   check('admin customers list', customers.json.customers.length === 1 && customers.json.customers[0].paidTotal === 135);
   const secLog = await req('GET', '/api/admin/security-log', { cookie: adminCookie });
@@ -227,14 +252,41 @@ async function main() {
 
   // Login required ON: guest checkout band, logged-in chalu
   const guestBlocked = await req('POST', '/api/orders', {
-    body: { name: 'Guest Buyer', contact: '9812045673', payment: 'UPI', items: [{ id: 'prime', qty: 1 }] }
+    body: { name: 'Guest Buyer', contact: '9812045673', telegramId: '@guestbuyer', payment: 'UPI', items: [{ id: 'prime', qty: 1 }] }
   });
   check('loginRequired ON par guest band', guestBlocked.status === 401 && guestBlocked.json.loginRequired === true);
   const loggedOrder = await req('POST', '/api/orders', {
     cookie: custCookie,
-    body: { name: 'Real User', contact: '7654098123', payment: 'UPI', items: [{ id: 'prime', qty: 1 }] }
+    body: { name: 'Real User', contact: '7654098123', telegramId: '@realuser_tg', payment: 'UPI', items: [{ id: 'prime', qty: 1 }] }
   });
   check('loginRequired ON par account order ok', loggedOrder.status === 201);
+
+  // LOGIN_REQUIRED=1 env fallback (db reset par bhi login required ON)
+  const envDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ott-store-env-test-'));
+  const envServer = spawn('node', ['server.js'], {
+    cwd: __dirname,
+    env: {
+      ...process.env, PORT: '3458', DATA_DIR: envDataDir,
+      ADMIN_PASSWORD: 'test-admin-password-123',
+      SESSION_SECRET: 'test-session-secret-at-least-32-chars-long',
+      LOGIN_REQUIRED: '1'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  try {
+    let envConfig = null;
+    for (let i = 0; i < 50 && !envConfig; i++) {
+      try {
+        const r = await fetch('http://127.0.0.1:3458/api/config');
+        if (r.ok) envConfig = await r.json();
+      } catch { /* chalu ho raha hai */ }
+      if (!envConfig) await sleep(200);
+    }
+    check('LOGIN_REQUIRED=1 env se loginRequired ON', !!envConfig && envConfig.loginRequired === true);
+  } finally {
+    envServer.kill();
+    fs.rmSync(envDataDir, { recursive: true, force: true });
+  }
 
   console.log(`\n${pass} pass, ${fail} fail`);
   if (fail) console.log(serverLog.slice(-2000));

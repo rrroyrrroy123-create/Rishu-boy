@@ -349,7 +349,7 @@ def save_state(state, path=BILL_MAP_FILE):
         os.replace(tmp, path)  # atomic write, aadhi file kabhi save nahi hogi
 
 
-def record_bill(state, message_id, order_id, contact):
+def record_bill(state, message_id, order_id, contact, telegram_id=""):
     """Bill bhejne ke baad uski mapping rakho: bill_message_id -> order/customer.
     Customer bill se pehle hi button daba kar pending mein ho to use abhi
     jod do aur uska chat_id wapas do (caller confirmation bhejega)."""
@@ -357,17 +357,21 @@ def record_bill(state, message_id, order_id, contact):
         return None
     now = time.time()
     order = state["orders"].setdefault(order_id, {
-        "contact": contact or "", "customer_chat_id": None,
+        "contact": contact or "", "telegram_id": telegram_id or "",
+        "customer_chat_id": None,
         "bill_message_ids": [], "created_at": now,
     })
     if contact:
         order["contact"] = contact
+    if telegram_id:
+        order["telegram_id"] = telegram_id
     order["updated_at"] = now
     if message_id not in order["bill_message_ids"]:
         order["bill_message_ids"] = (order["bill_message_ids"] + [message_id])[-20:]
     state["bills"][str(message_id)] = {
         "orderId": order_id,
         "contact": contact or order.get("contact", ""),
+        "telegram_id": telegram_id or order.get("telegram_id", ""),
         "customer_chat_id": order.get("customer_chat_id"),
         "created_at": now,
     }
@@ -409,10 +413,11 @@ def record_forward(state, message_id, order_id, customer_chat_id):
 
 
 def parse_bill_meta(item):
-    """Queue entry se orderId/contact. Naya server seedha deta hai; purana
-    server ho to bill text se nikaal lo (backward compatible)."""
+    """Queue entry se orderId/contact/telegram_id. Naya server seedha deta
+    hai; purana server ho to bill text se nikaal lo (backward compatible)."""
     order_id = item.get("orderId") or ""
     contact = item.get("contact") or ""
+    telegram_id = item.get("telegramId") or ""
     text = item.get("text", "")
     if not order_id:
         match = re.search(r"Order ID:\s*([A-Za-z0-9_-]{4,32})", text)
@@ -420,7 +425,12 @@ def parse_bill_meta(item):
     if not contact:
         match = re.search(r"Contact:\s*(\S+)", text)
         contact = match.group(1) if match else ""
-    return order_id, contact
+    if not telegram_id:
+        match = re.search(r"Telegram ID:\s*(@[A-Za-z][A-Za-z0-9_]{4,31})", text)
+        telegram_id = match.group(1) if match else ""
+    if not USERNAME_RE.match(telegram_id or ""):
+        telegram_id = contact if USERNAME_RE.match(contact or "") else ""
+    return order_id, contact, telegram_id
 
 
 # ---------- OTP + order bill polling (purana behaviour) ----------
@@ -495,7 +505,7 @@ def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
             # Customer ka phone number ho to bill ke neeche WhatsApp button:
             # Roy dabayega to uska WhatsApp khulega, message likha milega.
             buttons = None
-            _oid, _contact = parse_bill_meta(item)
+            _oid, _contact, _telegram_id = parse_bill_meta(item)
             # UPI payment bill ke Approve/Reject button server bhejta hai.
             # Sirf apne jaane-pehchane callback wale button hi lagao, taaki
             # queue mein kuch aur aa jaye to woh Roy ke DM mein na jaye.
@@ -547,11 +557,11 @@ def poll_notify_once(secret, state=None, save_path=BILL_MAP_FILE):
                 print("notify sent id=%s" % item.get("id"), flush=True)
                 # Relay mapping: is bill par Roy reply kare to jawab isi
                 # order ke customer ko jayega
-                order_id, contact = parse_bill_meta(item)
+                order_id, contact, telegram_id = parse_bill_meta(item)
                 message_id = (result or {}).get("message_id")
                 linked_chat_id = None
                 if message_id and order_id:
-                    linked_chat_id = record_bill(state, message_id, order_id, contact)
+                    linked_chat_id = record_bill(state, message_id, order_id, contact, telegram_id)
                 if notif_id:
                     # Dedupe + mapping pehle disk par pakka karo, phir ack —
                     # beech mein restart ho jaye to bhi duplicate bill nahi jayega
@@ -872,6 +882,8 @@ def _format_orders(orders, title=None, empty=None):
                           for i in order.get("items", []))
         lines.append("%s %s — %s" % (emoji, order.get("id", ""), order.get("status", "")))
         lines.append("   %s (%s)" % (order.get("name", ""), order.get("contact", "")))
+        if order.get("telegramId"):
+            lines.append("   Telegram ID: %s" % order.get("telegramId"))
         lines.append("   %s — %s" % (items, _money(order.get("total", 0))))
         when = _format_order_time(order.get("createdAt"))
         payment = order.get("payment") or ""
@@ -1289,6 +1301,7 @@ def handle_update(update, state, send_fn, now=None):
         order = state["orders"].get(order_id) or {}
         customer_chat_id = entry.get("customer_chat_id") or order.get("customer_chat_id")
         contact = entry.get("contact") or order.get("contact") or ""
+        telegram_id = entry.get("telegram_id") or order.get("telegram_id") or ""
         if not body:
             _send_to_roy(state, send_fn,
                          "⚠️ Sirf text message bhej sakte ho. Photo/file relay nahi hota — text likh kar reply karo.",
@@ -1296,13 +1309,15 @@ def handle_update(update, state, send_fn, now=None):
             return
         if customer_chat_id:
             target = customer_chat_id
-        elif USERNAME_RE.match(contact or ""):
-            # Customer abhi bot se juda nahi hai; username par try karo
+        elif USERNAME_RE.match(telegram_id or "") or USERNAME_RE.match(contact or ""):
+            # Customer abhi bot se juda nahi hai; uski Telegram ID (ya
+            # username wala contact) par bot se try karo. Jawab bot ki taraf
+            # se jayega, Roy ka personal username customer ko nahi dikhega.
             # (Telegram aksar tabhi deta hai jab customer ne bot start kiya ho)
-            target = contact
+            target = telegram_id if USERNAME_RE.match(telegram_id or "") else contact
         else:
             _send_to_roy(state, send_fn,
-                         f"📵 Is customer ka Telegram bot se juda nahi hai (Order ID: {order_id}, Contact: {contact or 'nahi diya'}).\n"
+                         f"📵 Is customer ka Telegram bot se juda nahi hai (Order ID: {order_id}, Contact: {contact or 'nahi diya'}, Telegram ID: {telegram_id or 'nahi diya'}).\n"
                          "WhatsApp par baat karni hogi. Ya customer ko bolo ki website ke order wale "
                          "\"Telegram par Order Confirm Karo\" button se bot start kare, phir yahin se baat hogi.",
                          order_id, None, msg.get("message_id"))

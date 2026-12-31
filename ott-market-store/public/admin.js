@@ -256,6 +256,7 @@ async function loadOrders() {
         ${o.paymentStatus === 'verification_pending' ? '<span class="pending-pay">· UPI payment checking…</span>' : ''}
         ${o.paymentStatus === 'rejected' ? '<span class="danger">· Payment rejected</span>' : ''}<br>
         <small>${(o.items || []).map((i) => `${esc(i.name)} x${esc(i.qty)}`).join(', ')} · <b>₹${esc(o.total)}</b>${o.promoCode && o.promoDiscount > 0 ? ` · 🎟️ ${esc(o.promoCode)} −₹${esc(o.promoDiscount)} (Subtotal ₹${esc(o.subtotal || o.total + o.promoDiscount)})` : ''} · ${esc(o.payment)} · ${esc(new Date(o.createdAt).toLocaleString('en-IN'))}</small>
+        ${o.telegramId ? `<br><small>Telegram ID: ${contactHtml(o.telegramId)}</small>` : ''}
         ${o.utr ? `<br><small>UTR: <b>${esc(o.utr)}</b></small>` : ''}
         ${o.note ? `<br><small>Note: ${esc(o.note)}</small>` : ''}
         ${o.paymentStatus === 'verification_pending' ? `<br>
@@ -490,7 +491,7 @@ async function loadCustomers() {
     listEl.innerHTML = (data.customers || []).map((c) => `
       <div class="row">
         <span><b>${esc(c.name)}</b> · ${esc(c.email)}${c.googleLinked ? ' · Google connected' : ''}<br>
-        <small>${c.contact ? esc(c.contact) + ' · ' : ''}Orders: ${esc(c.ordersCount)} · Paid total: <b>₹${esc(c.paidTotal)}</b>${c.lastOrderAt ? ` · Last order: ${esc(new Date(c.lastOrderAt).toLocaleString('en-IN'))}` : ''}</small></span>
+        <small>${c.contact ? esc(c.contact) + ' · ' : ''}${c.telegramId ? 'Telegram ID: ' + esc(c.telegramId) + ' · ' : ''}Orders: ${esc(c.ordersCount)} · Paid total: <b>₹${esc(c.paidTotal)}</b>${c.lastOrderAt ? ` · Last order: ${esc(new Date(c.lastOrderAt).toLocaleString('en-IN'))}` : ''}</small></span>
       </div>`).join('') || '<p>No customers yet. Customers will show here after they sign in with Gmail OTP.</p>';
   } catch {
     listEl.innerHTML = '<p class="danger">Could not load customers. Please tap Refresh.</p>';

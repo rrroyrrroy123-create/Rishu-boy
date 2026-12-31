@@ -130,7 +130,8 @@ check("OTP duplicate nahi gaya, sirf ack",
 
 # ---- 4. Order bill + WhatsApp button + mapping + ack ----
 bill = {"id": "n1", "orderId": "OMTEST123456", "contact": "+919876543210",
-        "text": "🧾 Naya Order\nOrder ID: OMTEST123456\nContact: +919876543210"}
+        "telegramId": "@testcustomer",
+        "text": "🧾 Naya Order\nOrder ID: OMTEST123456\nContact: +919876543210\nTelegram ID: @testcustomer"}
 relay.fetch_pending = lambda secret, path, timeout: {"pending": [bill]}
 sent.clear(); acks.clear()
 relay.poll_notify_once("fake-secret", state, state_path)
@@ -144,6 +145,18 @@ check("bill ack gaya", acks == [("/api/admin/notify/ack", ["n1"])])
 bill_mid = [k for k, v in state["bills"].items()
             if v["orderId"] == "OMTEST123456"][0]
 check("bill mapping save hui", bill_mid.isdigit())
+check("bill mapping me telegram_id save",
+      state["bills"][bill_mid].get("telegram_id") == "@testcustomer"
+      and state["orders"]["OMTEST123456"].get("telegram_id") == "@testcustomer")
+check("parse_bill_meta text se telegram id (purana server)",
+      relay.parse_bill_meta({"text": "Order ID: OMOLD12345\nContact: +919876543210\nTelegram ID: @oldcustomer"})
+      == ("OMOLD12345", "+919876543210", "@oldcustomer"))
+check("admin /orders format me Telegram ID line",
+      "Telegram ID: @testcustomer" in relay._format_orders([{
+          "id": "OMTEST123456", "status": "Pending", "name": "Test",
+          "contact": "+919876543210", "telegramId": "@testcustomer",
+          "items": [{"name": "Prime", "qty": 1}], "total": 99,
+          "payment": "UPI", "createdAt": "2026-12-31T00:00:00Z"}]))
 sent.clear(); acks.clear()
 relay.poll_notify_once("fake-secret", state, state_path)
 check("bill duplicate nahi gaya, sirf ack",

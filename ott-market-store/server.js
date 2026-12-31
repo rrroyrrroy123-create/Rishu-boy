@@ -306,7 +306,10 @@ function getSettings() {
   return {
     upiId: cleanText(s.upiId, 80) || cleanText(env.UPI_ID, 80),
     upiPayeeName: cleanText(s.upiPayeeName, 60) || cleanText(env.UPI_PAYEE_NAME, 60) || 'OTT MARKET',
-    loginRequired: s.loginRequired === true,
+    // LOGIN_REQUIRED=1 env fallback: Render redeploy par db reset ho jaye
+    // to bhi customer login required ON rahega (env hai to panel se OFF
+    // nahi hoga, pehle Render env hatana padega).
+    loginRequired: s.loginRequired === true || env.LOGIN_REQUIRED === '1' || env.LOGIN_REQUIRED === 'true',
     googleClientId: cleanText(s.googleClientId, 200) || cleanText(env.GOOGLE_CLIENT_ID, 200),
     googleClientSecret: decryptSecret(s.googleClientSecretEnc) || env.GOOGLE_CLIENT_SECRET || '',
     emailProvider: cleanText(s.emailProvider, 20).toLowerCase() || cleanText(env.EMAIL_PROVIDER, 20).toLowerCase(),
@@ -445,6 +448,7 @@ function customerCookie(req, token, maxAgeSeconds) {
 function customerSummary(c) {
   return {
     id: c.id, name: c.name || '', email: c.email, contact: c.contact || '',
+    telegramId: normalizeTelegramId(c.telegramId) || '',
     googleLinked: !!c.googleLinked, createdAt: c.createdAt || null, lastLoginAt: c.lastLoginAt || null
   };
 }
@@ -699,6 +703,7 @@ function upiBillMessage(order) {
     `Naam: ${order.name}`,
     `Email: ${order.customerEmail || '-'}`,
     `Contact: ${order.contact}`,
+    `Telegram ID: ${orderTelegramId(order) || '-'}`,
     '━━━━━━━━━━━━━━'
   ];
   order.items.forEach((item, i) => {
@@ -905,6 +910,23 @@ function normalizeContact(raw) {
 }
 const CONTACT_ERROR = 'Please enter a correct 10-digit mobile number (starting with 6-9, like 98765 43210) or your Telegram username.';
 
+// Customer ki Telegram ID: checkout par required hai taaki har bill mein
+// aaye. @ ke saath ya bina, dono chalega; save hamesha @username format mein.
+// Telegram username rule: letter se shuru, 5-32 character, sirf
+// letters/numbers/underscore. Galat ho to null (order nahi banega).
+function normalizeTelegramId(raw) {
+  const value = cleanText(raw, 40).replace(/^@/, '');
+  return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(value) ? '@' + value : null;
+}
+const TELEGRAM_ID_ERROR = 'Please enter your correct Telegram ID (example: @username). It should start with a letter and be 5-32 characters (letters, numbers or underscore).';
+// Purane order (Telegram ID field se pehle ke) mein contact hi username ho
+// to wahi bill/account mein dikhao, warna khali.
+function orderTelegramId(order) {
+  return normalizeTelegramId(order && order.telegramId) ||
+    (order && typeof order.contact === 'string' && order.contact.startsWith('@')
+      ? normalizeTelegramId(order.contact) : null);
+}
+
 // ---------- HTTP helpers ----------
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -986,7 +1008,7 @@ function verifyPayload(payload) {
 // Fetch par entry queue se NAHI hatti: poller bill bhej kar ack kare tabhi
 // hatti hai. Response raste mein toot jaye (IncompleteRead) to bill kho nahi
 // jayega, agli poll mein dobara milega; duplicate bill poller dedupe se rokta hai.
-const pendingNotifications = []; // { id, text, time, orderId?, contact?, fetchedAt, attempts }
+const pendingNotifications = []; // { id, text, time, orderId?, contact?, telegramId?, fetchedAt, attempts }
 const NOTIFY_QUEUE_MAX = 100;
 const NOTIFY_DIRECT = !!(ADMIN_TELEGRAM_CHAT_ID && (TELEGRAM_BOT_TOKEN || ADMIN_OTP_BOT_TOKEN));
 const NOTIFY_RELAY = !NOTIFY_DIRECT && !!ADMIN_OTP_RELAY_SECRET;
@@ -1016,6 +1038,7 @@ async function notifyAdmin(text, meta = {}) {
       attempts: 0,
       ...(meta.orderId ? { orderId: String(meta.orderId) } : {}),
       ...(meta.contact ? { contact: String(meta.contact) } : {}),
+      ...(meta.telegramId ? { telegramId: String(meta.telegramId) } : {}),
       // Approve/Reject button (UPI bill): poller inhe bill ke neeche lagata hai,
       // button dabne par decision relay secret se wapas server par aata hai
       ...(Array.isArray(meta.buttons) ? { buttons: meta.buttons } : {})
@@ -1044,6 +1067,7 @@ function orderBillMessage(order, heading, paymentLine, when) {
     `Naam: ${order.name}`,
     ...(order.customerEmail ? [`Email: ${order.customerEmail}`] : []),
     `Contact: ${order.contact}`,
+    `Telegram ID: ${orderTelegramId(order) || '-'}`,
     '━━━━━━━━━━━━━━'
   ];
   order.items.forEach((item, i) => {
@@ -1181,7 +1205,7 @@ async function handleTelegramWebhook(req, res) {
         await notifyAdmin(orderBillMessage(order,
           '⚠️ Duplicate Payment Alert — OTT MARKET\nIs order par dusra payment aa gaya hai, customer ko refund check karo!',
           'Telegram Payment — dusra payment aa gaya ⚠️', Date.now()),
-          { orderId: order.id, contact: order.contact });
+          { orderId: order.id, contact: order.contact, telegramId: orderTelegramId(order) || '' });
         return sendJSON(res, 200, { ok: true });
       }
       const wasCancelled = order.status === 'Cancelled';
@@ -1209,7 +1233,7 @@ async function handleTelegramWebhook(req, res) {
       await notifyAdmin(orderBillMessage(order,
         '💰 PAID Order — OTT MARKET\nPayment mil gaya hai, ab delivery karo.',
         'Telegram Payment — PAID ✅', order.paidAt),
-        { orderId: order.id, contact: order.contact });
+        { orderId: order.id, contact: order.contact, telegramId: orderTelegramId(order) || '' });
       return sendJSON(res, 200, { ok: true });
     }
   } catch (err) {
@@ -1338,7 +1362,7 @@ function relayProductSummary(p) {
 }
 function relayOrderSummary(o) {
   return {
-    id: o.id, name: o.name, contact: o.contact,
+    id: o.id, name: o.name, contact: o.contact, telegramId: orderTelegramId(o) || '',
     items: (o.items || []).map((i) => ({ id: i.id, name: i.name, plan: i.plan || '', price: i.price, qty: i.qty })),
     total: o.total, subtotal: o.subtotal || o.total,
     promoCode: o.promoCode || '', promoDiscount: o.promoDiscount || 0,
@@ -1718,6 +1742,11 @@ const server = http.createServer(async (req, res) => {
         if (!contact) return sendJSON(res, 400, { error: CONTACT_ERROR });
         session.customer.contact = contact;
       }
+      if (body.telegramId !== undefined && cleanText(body.telegramId, 40)) {
+        const telegramId = normalizeTelegramId(body.telegramId);
+        if (!telegramId) return sendJSON(res, 400, { error: TELEGRAM_ID_ERROR });
+        session.customer.telegramId = telegramId;
+      }
       saveDB();
       return sendJSON(res, 200, { ok: true, customer: customerSummary(session.customer) });
     }
@@ -1731,6 +1760,7 @@ const server = http.createServer(async (req, res) => {
           id: o.id, items: o.items, subtotal: o.subtotal || o.total,
           promoCode: o.promoCode || '', promoDiscount: o.promoDiscount || 0,
           total: o.total, status: o.status, payment: o.payment,
+          telegramId: orderTelegramId(o) || '',
           paymentStatus: o.paymentStatus || 'unpaid',
           utr: o.utr || '', createdAt: o.createdAt,
           paidAt: o.paidAt || null, utrSubmittedAt: o.utrSubmittedAt || null
@@ -1794,6 +1824,7 @@ const server = http.createServer(async (req, res) => {
       audit('utr_submitted', { orderId: order.id, total: order.total });
       notifyAdmin(upiBillMessage(order), {
         orderId: order.id, contact: order.contact,
+        telegramId: orderTelegramId(order) || '',
         buttons: [[
           { text: '✅ Approve', callback_data: `store_pay:approved:${order.id}` },
           { text: '❌ Reject', callback_data: `store_pay:rejected:${order.id}` }
@@ -1861,6 +1892,13 @@ const server = http.createServer(async (req, res) => {
       const name = cleanText(body.name, 60) || (customerSession ? customerSession.customer.name : '');
       const contact = normalizeContact(body.contact) ||
         (customerSession ? normalizeContact(customerSession.customer.contact) : null);
+      // Telegram ID required hai: har bill mein customer ki Telegram ID
+      // aani chahiye. @ ke saath ya bina dono chalega, galat par order
+      // nahi banega. Account mein pehle se save ho to wahi chal jayega.
+      const telegramId = normalizeTelegramId(body.telegramId ?? body.telegram_id ?? body.telegramUsername) ||
+        (cleanText(body.telegramId ?? body.telegram_id ?? body.telegramUsername, 40)
+          ? null
+          : (customerSession ? normalizeTelegramId(customerSession.customer.telegramId) : null));
       const note = cleanText(body.note, 200);
       let payment = PAYMENT_METHODS.includes(body.payment) ? body.payment : 'Confirm on Telegram';
       // Telegram payment setup hi nahi hai to customer ko invoice ka jhootha
@@ -1871,6 +1909,7 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 400, { error: 'Please enter your name and add at least one product.' });
       }
       if (!contact) return sendJSON(res, 400, { error: CONTACT_ERROR });
+      if (!telegramId) return sendJSON(res, 400, { error: TELEGRAM_ID_ERROR });
       // Ek hi product baar-baar bhejne par quantity pehle jodo, warna
       // stock check har line par alag hota tha aur stock se zyada bik jata tha
       const qtyById = new Map();
@@ -1930,7 +1969,7 @@ const server = http.createServer(async (req, res) => {
         // 12 hex character — purana 8 wala ID guess karna aasaan tha,
         // aur usi ID se Telegram invoice bhi mil jata tha
         id: 'OM' + crypto.randomBytes(6).toString('hex').toUpperCase(),
-        name, contact, payment, note,
+        name, contact, telegramId, payment, note,
         // Order customer account se juda rehta hai, saara record wahi dikhta hai
         customerId: customerSession ? customerSession.customer.id : '',
         customerEmail: customerSession ? customerSession.customer.email : '',
@@ -1939,19 +1978,21 @@ const server = http.createServer(async (req, res) => {
         createdAt: new Date().toISOString()
       };
       db.orders.unshift(order);
+      // Agli baar checkout par pehle se bhara mile, isliye account mein bhi rakho
+      if (customerSession) customerSession.customer.telegramId = telegramId;
       if (db.orders.length > 5000) db.orders.length = 5000;
       saveDB();
       audit('order_created', { orderId: order.id, total, promoCode: promoCode || null, promoDiscount });
       notifyAdmin(orderBillMessage(order,
         '🧾 Naya Order — OTT MARKET',
         `${payment} — payment baki hai (Pending)`, order.createdAt),
-        { orderId: order.id, contact: order.contact }).catch(() => {});
+        { orderId: order.id, contact: order.contact, telegramId }).catch(() => {});
       // UPI chuna ho aur scanner set ho to dynamic QR (amount bhara hua) bhejo.
       // Page par naam/UPI ID plain text mein nahi dikhega, sirf QR + amount.
       const upiInfo = payment === 'UPI' ? await upiPaymentInfo(order) : null;
       return sendJSON(res, 201, {
         order: {
-          id: order.id, name, contact, payment, items: orderItems,
+          id: order.id, name, contact, telegramId, payment, items: orderItems,
           subtotal, promoCode, promoDiscount, total,
           customerEmail: order.customerEmail
         },

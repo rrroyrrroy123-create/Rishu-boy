@@ -101,7 +101,7 @@ async function loadMyOrders() {
           <small>${(o.items || []).map((i) => `${esc(i.name)} (${esc(i.plan)}) x${esc(i.qty)}`).join(', ')}
           · <b>${money(o.total)}</b>${o.promoCode && o.promoDiscount > 0 ? ` · Promo ${esc(o.promoCode)} −${money(o.promoDiscount)}` : ''}
           · Status: ${esc(o.status)} · ${esc(new Date(o.createdAt).toLocaleString('en-IN'))}
-          ${o.utr ? `<br>UTR: ${esc(o.utr)}` : ''}${o.paidAt ? `<br>Paid on: ${esc(new Date(o.paidAt).toLocaleString('en-IN'))}` : ''}</small>
+          ${o.telegramId ? `<br>Telegram ID: ${esc(o.telegramId)}` : ''}${o.utr ? `<br>UTR: ${esc(o.utr)}` : ''}${o.paidAt ? `<br>Paid on: ${esc(new Date(o.paidAt).toLocaleString('en-IN'))}` : ''}</small>
         </span>
         ${o.paymentStatus !== 'paid' && o.status !== 'Cancelled' && o.paymentStatus !== 'verification_pending'
           ? `<button type="button" class="small-btn" data-pay="${esc(o.id)}">Pay with UPI</button>` : ''}

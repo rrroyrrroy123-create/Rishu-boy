@@ -538,6 +538,9 @@ contactInput.addEventListener('input', () => {
     contactInput.value = value.replace(/\D/g, '').slice(0, 10);
   } else {
     contactInput.value = contactInput.value.replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
+    // Wahi username Telegram ID field mein bhi bhar do, dobara na likhna pade
+    const tg = document.getElementById('custTelegramId');
+    if (tg) tg.value = contactInput.value ? '@' + contactInput.value : '';
   }
 });
 function isFakeMobile(digits) {
@@ -574,6 +577,19 @@ function validatedContact() {
   return '+91' + digits;
 }
 
+// Telegram ID (required): @ ke saath ya bina, save @username format mein.
+// Galat ho to null — backend par bhi yahi check dobara hota hai.
+const telegramIdInput = document.getElementById('custTelegramId');
+const telegramIdError = document.getElementById('telegramIdError');
+telegramIdInput.addEventListener('input', () => {
+  telegramIdError.classList.add('hidden');
+  telegramIdError.textContent = '';
+});
+function validatedTelegramId() {
+  const username = telegramIdInput.value.trim().replace(/^@/, '');
+  return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(username) ? '@' + username : null;
+}
+
 // Account state: sign in ho to naam pehle se bhar do aur button badal do.
 // Login required ON ho aur sign in na ho to checkout par saaf note dikhao.
 async function loadAccountState() {
@@ -586,6 +602,7 @@ async function loadAccountState() {
       document.getElementById('accountBtn').textContent = '👤 My Account';
       const nameInput = document.getElementById('custName');
       if (!nameInput.value && currentCustomer.name) nameInput.value = currentCustomer.name;
+      if (!telegramIdInput.value && currentCustomer.telegramId) telegramIdInput.value = currentCustomer.telegramId;
       note.innerHTML = `✅ Signed in as <b>${esc(currentCustomer.email)}</b>. This order and payment record will be saved in your account.`;
       note.classList.remove('hidden');
       return;
@@ -670,6 +687,13 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     contactInput.focus();
     return;
   }
+  const telegramId = validatedTelegramId();
+  if (!telegramId) {
+    telegramIdError.textContent = 'Please enter your correct Telegram ID (example: @username). It should start with a letter and be 5-32 characters.';
+    telegramIdError.classList.remove('hidden');
+    telegramIdInput.focus();
+    return;
+  }
   const submitBtn = document.getElementById('orderSubmitBtn');
   if (submitBtn.disabled) return; // double-click par do order na ban jayein
   submitBtn.disabled = true;
@@ -682,6 +706,7 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
       body: JSON.stringify({
         name,
         contact,
+        telegramId,
         payment: document.getElementById('custPayment').value,
         note: document.getElementById('custNote').value,
         website: document.getElementById('custWebsite').value,

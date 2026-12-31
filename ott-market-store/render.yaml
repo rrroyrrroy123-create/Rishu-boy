@@ -41,6 +41,10 @@ services:
         sync: false
       - key: ADMIN_OTP_RELAY_SECRET
         sync: false
+      # LOGIN_REQUIRED=1 rakho to redeploy/db reset par bhi customer login
+      # required ON rahega (admin panel se OFF nahi hoga jab tak env na hate).
+      - key: LOGIN_REQUIRED
+        value: "1"
       # Order relay bot username (checkout ke baad customer isse judta hai).
       # Na set karo to default Ottmarketorderbot chalega.
       - key: ORDER_BOT_USERNAME
