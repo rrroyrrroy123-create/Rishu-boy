@@ -1706,6 +1706,183 @@ def handle_osint_backup_latest(header_secret, fetch_fn=None, now=None):
                  "content_b64": base64.b64encode(content).decode()}
 
 
+# ---------- OTT MARKET store encrypted backup (inbound, secret-protected) ----------
+# Store har badlav ke baad encrypted db backup yahan bhejta hai; hum use
+# order bot (@Ottmarketorderbot) se sirf Roy ke private DM mein document
+# bhej kar PIN kar dete hain. Admin-bot DM mein OSINT backup pin hai —
+# ek chat mein ek hi pinned message rehta hai, isliye store backup alag
+# (order-bot) DM mein pin hota hai taaki dono ek dusre ko na dabayein.
+# Naya pin lagne par purana backup message delete ho jata hai, DM saaf
+# rehta hai. Content yahan decrypt nahi hota (key sirf store ke env
+# SESSION_SECRET se banti hai) aur log nahi hota. Caller chat_id/caption
+# nahi chun sakta: destination/caption fixed, filename pattern bandha hai.
+STORE_BACKUP_MAX = 120           # ek ghante mein zyada se zyada itne backup
+STORE_BACKUP_WINDOW = 3600
+STORE_BACKUP_MAX_BYTES = 15 * 1024 * 1024
+_store_backup_hits = []          # timestamps, sirf memory mein
+_STORE_BACKUP_NAME_RE = re.compile(
+    r"^ott-market-backup-\d{8}-\d{4}-IST\.enc\.json$")
+
+
+def _pinned_store_backup():
+    """Order-bot DM ka pinned store backup: (message_id, filename) ya
+    (None, ''). Pinned message kuch aur ho to khali wapas."""
+    chat = telegram_call(ORDER_BOT, "getChat",
+                         {"chat_id": ROY_CHAT_ID}).get("result") or {}
+    pinned = chat.get("pinned_message") or {}
+    doc = pinned.get("document") or {}
+    filename = str(doc.get("file_name", ""))
+    if not _STORE_BACKUP_NAME_RE.match(filename):
+        return None, ""
+    return pinned.get("message_id"), filename
+
+
+def handle_store_backup(header_secret, raw_body, send_fn=None, now=None,
+                        pin_fn=None, delete_fn=None, pinned_fn=None):
+    """POST /store/backup ka core. Wapas (http_code, dict)."""
+    global _store_backup_hits
+    now = time.time() if now is None else now
+    expected = relay_secret()
+    if not expected:
+        return 503, {"ok": False, "error": "backup relay not configured"}
+    if not hmac.compare_digest(str(header_secret or ""), expected):
+        return 401, {"ok": False, "error": "unauthorized"}
+    try:
+        payload = json.loads(raw_body or b"{}")
+        filename = str(payload.get("filename", ""))
+        content = base64.b64decode(str(payload.get("content_b64", "")),
+                                   validate=True)
+        counts = payload.get("counts") or {}
+        if not isinstance(counts, dict):
+            counts = {}
+        meaningful = payload.get("meaningful") is True
+    except Exception:
+        return 400, {"ok": False, "error": "bad backup payload"}
+    if not _STORE_BACKUP_NAME_RE.match(filename):
+        return 400, {"ok": False, "error": "bad backup filename"}
+    if not content or len(content) > STORE_BACKUP_MAX_BYTES:
+        return 400, {"ok": False, "error": "backup size not allowed"}
+    if not meaningful:
+        # Seed/khali db ka backup pin nahi hoga — achha backup safe rahe.
+        return 400, {"ok": False, "error": "empty backup not accepted"}
+    with _state_lock:
+        _store_backup_hits = [t for t in _store_backup_hits
+                              if now - t < STORE_BACKUP_WINDOW]
+        if len(_store_backup_hits) >= STORE_BACKUP_MAX:
+            return 429, {"ok": False, "error": "too many backups, wait a bit"}
+        _store_backup_hits.append(now)
+    stamp = filename[len("ott-market-backup-"):-len(".enc.json")]
+    def _count(key):
+        try:
+            return max(0, int(counts.get(key) or 0))
+        except Exception:
+            return 0
+    caption = ("🔐 OTT MARKET — Encrypted Store Backup\n"
+               "🗓️ Date (IST): %s-%s-%s %s:%s\n"
+               "📦 Products: %d · Orders: %d · Customers: %d · Promos: %d\n"
+               "Settings, orders, customers aur stock ismein encrypted "
+               "hain. Ye file PIN hai — pin mat hatana. Website update/"
+               "redeploy ho to data isi se apne aap wapas aa jata hai."
+               % (stamp[0:4], stamp[4:6], stamp[6:8], stamp[9:11],
+                  stamp[11:13], _count("products"), _count("orders"),
+                  _count("customers"), _count("promos")))
+    # Purana pinned backup yaad rakho: naya pin lagte hi use delete kar
+    # denge taaki DM mein backup files ka dher na lage.
+    old_message_id = None
+    try:
+        old_message_id, _ = (pinned_fn or _pinned_store_backup)()
+    except Exception as err:
+        print("store backup pinned check failed err=%s" % type(err).__name__,
+              flush=True)
+    try:
+        result = (send_fn or (lambda fn, c, cap: send_document(
+            ORDER_BOT, fn, c, cap)))(filename, content, caption)
+    except Exception as err:
+        print("store backup send failed err=%s" % type(err).__name__,
+              flush=True)
+        return 502, {"ok": False, "error": "telegram send failed"}
+    print("store backup sent bytes=%d" % len(content), flush=True)
+    message_id = (result or {}).get("message_id")
+    pinned = False
+    if message_id:
+        try:
+            (pin_fn or (lambda mid: telegram_call(ORDER_BOT, "pinChatMessage", {
+                "chat_id": ROY_CHAT_ID, "message_id": mid,
+                "disable_notification": True})))(message_id)
+            pinned = True
+        except Exception as err:
+            print("store backup pin failed err=%s" % type(err).__name__,
+                  flush=True)
+    if pinned and old_message_id and old_message_id != message_id:
+        try:
+            (delete_fn or (lambda mid: telegram_call(ORDER_BOT, "deleteMessage", {
+                "chat_id": ROY_CHAT_ID, "message_id": mid})))(old_message_id)
+        except Exception as err:
+            print("store backup old delete failed err=%s"
+                  % type(err).__name__, flush=True)
+    return 200, {"ok": True, "message_id": message_id, "pinned": pinned}
+
+
+STORE_LATEST_MAX = 20            # ek ghante mein itni baar latest manga ja sakta hai
+_store_latest_hits = []
+
+
+def _fetch_pinned_store_backup():
+    """Roy ke order-bot DM mein pinned store backup Telegram se wapas lao.
+    Wapas (filename, content_bytes) ya None. Token/content log nahi hota."""
+    chat = telegram_call(ORDER_BOT, "getChat",
+                         {"chat_id": ROY_CHAT_ID}).get("result") or {}
+    doc = ((chat.get("pinned_message") or {}).get("document") or {})
+    filename = str(doc.get("file_name", ""))
+    file_id = doc.get("file_id")
+    if not file_id or not _STORE_BACKUP_NAME_RE.match(filename):
+        return None
+    info = telegram_call(ORDER_BOT, "getFile",
+                         {"file_id": file_id}).get("result") or {}
+    file_path = str(info.get("file_path", ""))
+    if not file_path or ".." in file_path:
+        return None
+    token = bot_token(ORDER_BOT)
+    req = urllib.request.Request(
+        "https://api.telegram.org/file/bot%s/%s" % (token, file_path))
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        content = resp.read(STORE_BACKUP_MAX_BYTES + 1)
+    if not content or len(content) > STORE_BACKUP_MAX_BYTES:
+        return None
+    return filename, content
+
+
+def handle_store_backup_latest(header_secret, fetch_fn=None, now=None):
+    """GET /store/backup/latest ka core: sirf sahi relay secret par pinned
+    encrypted backup wapas. Store redeploy ke baad seed db mile to isi se
+    auto-restore karta hai; decrypt store par hi hota hai (key yahan nahi)."""
+    global _store_latest_hits
+    now = time.time() if now is None else now
+    expected = relay_secret()
+    if not expected:
+        return 503, {"ok": False, "error": "backup relay not configured"}
+    if not hmac.compare_digest(str(header_secret or ""), expected):
+        return 401, {"ok": False, "error": "unauthorized"}
+    with _state_lock:
+        _store_latest_hits = [t for t in _store_latest_hits
+                              if now - t < STORE_BACKUP_WINDOW]
+        if len(_store_latest_hits) >= STORE_LATEST_MAX:
+            return 429, {"ok": False, "error": "too many requests, wait a bit"}
+        _store_latest_hits.append(now)
+    try:
+        found = (fetch_fn or _fetch_pinned_store_backup)()
+    except Exception as err:
+        print("store backup latest failed err=%s" % type(err).__name__,
+              flush=True)
+        return 502, {"ok": False, "error": "telegram fetch failed"}
+    if not found:
+        return 404, {"ok": False, "error": "no pinned backup yet"}
+    filename, content = found
+    print("store backup latest served bytes=%d" % len(content), flush=True)
+    return 200, {"ok": True, "filename": filename,
+                 "content_b64": base64.b64encode(content).decode()}
+
+
 # ---------- OTT MARKET UPI payment bill Approve/Reject (order bot) ----------
 # Customer website par UPI scanner se pay karke UTR submit kare to store
 # bill Approve/Reject button ke saath bhejta hai. Button dabne par decision
@@ -2020,7 +2197,8 @@ def handle_osint_topup_callback(update, decide_fn=None, answer_fn=None,
 class _HealthHandler(BaseHTTPRequestHandler):
     """Render health check / cron-job.org ping ke liye chhota sa jawab.
     Koi secret, state ya customer data kabhi nahi dikhata.
-    POST routes: /osint/admin-otp, /osint/backup aur /osint/topup-bill."""
+    POST routes: /osint/admin-otp, /osint/backup, /osint/topup-bill aur
+    /store/backup. GET: /osint/backup/latest, /store/backup/latest."""
 
     def _reply(self, code, body, ctype="text/plain"):
         self.send_response(code)
@@ -2037,15 +2215,20 @@ class _HealthHandler(BaseHTTPRequestHandler):
             code, obj = handle_osint_backup_latest(
                 self.headers.get("x-osint-otp-secret"))
             self._reply(code, json.dumps(obj).encode(), "application/json")
+        elif route == "/store/backup/latest":
+            code, obj = handle_store_backup_latest(
+                self.headers.get("x-otp-relay-secret"))
+            self._reply(code, json.dumps(obj).encode(), "application/json")
         else:
             self._reply(404, b"")
 
     def do_POST(self):
         route = self.path.split("?")[0]
         if route not in ("/osint/admin-otp", "/osint/backup",
-                         "/osint/topup-bill"):
+                         "/osint/topup-bill", "/store/backup"):
             return self._reply(404, b"")
-        limit = (22 * 1024 * 1024 if route == "/osint/backup" else 8192)
+        limit = (22 * 1024 * 1024
+                 if route in ("/osint/backup", "/store/backup") else 8192)
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -2056,8 +2239,11 @@ class _HealthHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b""
         handler = {"/osint/admin-otp": handle_osint_otp,
                    "/osint/backup": handle_osint_backup,
-                   "/osint/topup-bill": handle_osint_topup_bill}[route]
-        code, obj = handler(self.headers.get("x-osint-otp-secret"), raw)
+                   "/osint/topup-bill": handle_osint_topup_bill,
+                   "/store/backup": handle_store_backup}[route]
+        secret_header = ("x-otp-relay-secret" if route == "/store/backup"
+                         else "x-osint-otp-secret")
+        code, obj = handler(self.headers.get(secret_header), raw)
         self._reply(code, json.dumps(obj).encode(), "application/json")
 
     def log_message(self, *args):

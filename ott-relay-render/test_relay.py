@@ -642,5 +642,58 @@ ok = relay.handle_store_pay_callback(
 check("store pay button: double approve par pehle-hi note",
       ok is True and "pehle hi" in _store_edits[-1])
 
+# ---- OTT MARKET store encrypted backup + auto-restore latest ----
+os.environ["ADMIN_OTP_RELAY_SECRET"] = "fake-secret"
+relay._store_backup_hits = []; relay._store_latest_hits = []
+_store_docs = []
+def _fake_store_doc(fn, content, caption):
+    _store_docs.append((fn, content, caption))
+    return {"message_id": 5555}
+_store_body = json.dumps({
+    "filename": "ott-market-backup-20261231-1830-IST.enc.json",
+    "content_b64": _b64.b64encode(b"store-encrypted").decode(),
+    "counts": {"products": 9, "orders": 3, "customers": 2, "promos": 2},
+    "meaningful": True, "chat_id": -100999, "caption": "spam"}).encode()
+code, _ = relay.handle_store_backup("galat", _store_body,
+                                    send_fn=_fake_store_doc,
+                                    pinned_fn=lambda: (None, ""))
+check("store backup: galat secret 401, kuch nahi gaya",
+      code == 401 and not _store_docs)
+_store_pins = []; _store_deletes = []
+code, obj = relay.handle_store_backup(
+    "fake-secret", _store_body, send_fn=_fake_store_doc,
+    pin_fn=_store_pins.append, delete_fn=_store_deletes.append,
+    pinned_fn=lambda: (4444, "ott-market-backup-20261231-1700-IST.enc.json"))
+check("store backup: file gayi, pin hua, purana backup delete, caption fixed",
+      code == 200 and obj.get("pinned") is True and _store_pins == [5555]
+      and _store_deletes == [4444] and len(_store_docs) == 1
+      and "Orders: 3" in _store_docs[0][2]
+      and "pin mat hatana" in _store_docs[0][2]
+      and "spam" not in _store_docs[0][2])
+_seed_body = json.dumps({
+    "filename": "ott-market-backup-20261231-1900-IST.enc.json",
+    "content_b64": _b64.b64encode(b"seed").decode(),
+    "counts": {"products": 9, "orders": 0, "customers": 0, "promos": 1},
+    "meaningful": False}).encode()
+code, _ = relay.handle_store_backup("fake-secret", _seed_body,
+                                    send_fn=_fake_store_doc,
+                                    pinned_fn=lambda: (5555, "x"))
+check("store backup: seed/khali backup reject, achha pin safe",
+      code == 400 and len(_store_docs) == 1)
+code, _ = relay.handle_store_backup_latest(
+    "galat", fetch_fn=lambda: ("ott-market-backup-20261231-1830-IST.enc.json",
+                               b"store-encrypted"))
+check("store backup latest: galat secret 401", code == 401)
+code, obj = relay.handle_store_backup_latest(
+    "fake-secret",
+    fetch_fn=lambda: ("ott-market-backup-20261231-1830-IST.enc.json",
+                      b"store-encrypted"))
+check("store backup latest: sahi secret par pinned file mili",
+      code == 200 and _b64.b64decode(obj["content_b64"]) == b"store-encrypted")
+code, _ = relay.handle_store_backup_latest("fake-secret",
+                                           fetch_fn=lambda: None)
+check("store backup latest: pin na ho to 404", code == 404)
+relay._store_backup_hits = []; relay._store_latest_hits = []
+
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

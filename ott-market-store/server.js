@@ -205,12 +205,13 @@ function deletePromo(rawCode) {
   return removed;
 }
 
-function loadDB() {
-  let raw = null;
-  try {
-    raw = fs.readFileSync(DB_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed.products) || !Array.isArray(parsed.orders)) throw new Error('bad db');
+// Db ka safe roop: file se aaye ya encrypted backup se restore ho,
+// dono par yahi safai chalti hai taaki kharab field site crash na kare.
+function normalizeDb(parsed) {
+    if (!parsed || typeof parsed !== 'object' ||
+        !Array.isArray(parsed.products) || !Array.isArray(parsed.orders)) {
+      throw new Error('bad db');
+    }
     // Haath se edit ki hui db mein koi field missing ho to site crash na ho:
     // har product ko safe default values de do
     parsed.products = parsed.products.filter((p) => p && typeof p === 'object' && p.id).map((p) => ({
@@ -247,6 +248,12 @@ function loadDB() {
     parsed.settings = { ...defaultSettings(), ...(parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}) };
     parsed.securityLog = Array.isArray(parsed.securityLog) ? parsed.securityLog.slice(0, 200) : [];
     return parsed;
+}
+function loadDB() {
+  let raw = null;
+  try {
+    raw = fs.readFileSync(DB_FILE, 'utf8');
+    return normalizeDb(JSON.parse(raw));
   } catch {
     // db file hai lekin kharab hai to use seed se overwrite karne se pehle
     // backup rakho, warna purane orders hamesha ke liye kho jayenge
@@ -263,11 +270,238 @@ function loadDB() {
   }
 }
 let db = loadDB();
-function saveDB() {
+function saveDBFile() {
   fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, DB_FILE); // atomic write, aadha data kabhi save nahi hoga
+}
+function saveDB() {
+  saveDBFile();
+  scheduleStoreBackup(); // har badlav ke kuch second baad encrypted backup
+}
+
+// ---------- Permanent data safety: encrypted backup + auto-restore ----------
+// Render free par db.json ephemeral hai: redeploy par seed par reset ho
+// jata hai (settings ki Brevo key, orders, customers sab ud sakte hain).
+// Isliye har badlav ke baad poora db AES-256-GCM encrypted karke relay ko
+// bheja jata hai; relay use Roy ke order-bot DM mein PIN kar deta hai
+// (admin-bot DM mein OSINT backup pin hai, dono takrayein nahi isliye
+// alag DM). Boot par db seed/khali mile to pinned backup relay se wapas
+// lekar auto-restore ho jata hai — Roy ko kuch manual nahi karna.
+// Encryption key SESSION_SECRET se banti hai (env mein rehta hai,
+// redeploy par nahi udta); relay sirf encrypted file rakhta hai,
+// decrypt sirf yahin hota hai. Seed-only db ka backup kabhi nahi bheja
+// jata, warna achha pinned backup khali seed se dab jayega.
+const STORE_BACKUP_RELAY_URL = (process.env.STORE_BACKUP_RELAY_URL ||
+  (IS_PROD ? 'https://ott-relay.onrender.com' : '')).trim().replace(/\/$/, '');
+const STORE_BACKUP_ENABLED = !!(ADMIN_OTP_RELAY_SECRET && STORE_BACKUP_RELAY_URL);
+const BACKUP_DEBOUNCE_MS = Math.max(0, parseInt(process.env.STORE_BACKUP_DEBOUNCE_MS, 10) || 10000);
+const BACKUP_MIN_INTERVAL_MS = Math.max(0, parseInt(process.env.STORE_BACKUP_MIN_INTERVAL_MS, 10) || 20000);
+const BACKUP_KEY = crypto.createHash('sha256').update(`store-backup-v1:${SIGNING_SECRET}`).digest();
+const backupState = {
+  armed: false, // meaningful data dekha/backup kiya hai, ab har badlav backup hoga
+  dirty: false,
+  restoring: false,
+  timer: null,
+  inFlight: false,
+  lastBackupAt: null,
+  lastBackupOk: null,
+  lastError: '',
+  restoredAt: null,
+  restoredCounts: null
+};
+function dbCounts(source = db) {
+  return {
+    products: Array.isArray(source.products) ? source.products.length : 0,
+    orders: Array.isArray(source.orders) ? source.orders.length : 0,
+    customers: Array.isArray(source.customers) ? source.customers.length : 0,
+    promos: Array.isArray(source.promos) ? source.promos.length : 0
+  };
+}
+// Seed se alag asli data hai kya? Orders/customers/promo/settings key ya
+// product price-stock badla ho to haan. Sirf seed ho to backup nahi jayega.
+function dbMeaningful(source = db) {
+  const counts = dbCounts(source);
+  if (counts.orders > 0 || counts.customers > 0 || counts.promos > 1) return true;
+  const s = source.settings || {};
+  if (s.emailApiKeyEnc || s.googleClientSecretEnc || s.smtpPassEnc) return true;
+  if (s.loginRequired === true) return true;
+  const dflt = defaultSettings();
+  if ((s.upiId && s.upiId !== dflt.upiId) || (s.emailProvider && s.emailProvider !== dflt.emailProvider) ||
+      (s.emailFrom && s.emailFrom !== dflt.emailFrom)) return true;
+  const seedById = new Map(seed.products.map((p) => [p.id, p]));
+  if (counts.products !== seed.products.length) return true;
+  return (source.products || []).some((p) => {
+    const base = seedById.get(p.id);
+    return !base || p.price !== base.price || p.stock !== base.stock ||
+      p.mrp !== base.mrp || p.name !== base.name || p.plan !== base.plan;
+  });
+}
+function backupFilename(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(now).reduce((acc, x) => ({ ...acc, [x.type]: x.value }), {});
+  return `ott-market-backup-${parts.year}${parts.month}${parts.day}-${parts.hour}${parts.minute}-IST.enc.json`;
+}
+function encryptBackup() {
+  const createdAt = new Date().toISOString();
+  const payload = JSON.stringify({
+    v: 1, app: 'ott-market-store', createdAt, counts: dbCounts(), db
+  });
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', BACKUP_KEY, iv);
+  const data = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]);
+  const envelope = {
+    v: 1, app: 'ott-market-store', createdAt, counts: dbCounts(),
+    iv: iv.toString('base64url'), tag: cipher.getAuthTag().toString('base64url'),
+    data: data.toString('base64url')
+  };
+  return { filename: backupFilename(), content: Buffer.from(JSON.stringify(envelope), 'utf8') };
+}
+function decryptBackup(content) {
+  const envelope = JSON.parse(Buffer.from(content).toString('utf8'));
+  if (!envelope || envelope.v !== 1 || envelope.app !== 'ott-market-store') {
+    throw new Error('bad backup envelope');
+  }
+  const decipher = crypto.createDecipheriv('aes-256-gcm', BACKUP_KEY, Buffer.from(envelope.iv, 'base64url'));
+  decipher.setAuthTag(Buffer.from(envelope.tag, 'base64url'));
+  const plain = Buffer.concat([
+    decipher.update(Buffer.from(envelope.data, 'base64url')), decipher.final()
+  ]).toString('utf8');
+  const payload = JSON.parse(plain);
+  if (!payload || payload.app !== 'ott-market-store' || !payload.db) {
+    throw new Error('bad backup payload');
+  }
+  return payload;
+}
+async function relayBackupFetch(pathname, options = {}, timeoutMs = 60000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(STORE_BACKUP_RELAY_URL + pathname, {
+      ...options,
+      signal: controller.signal,
+      headers: { 'x-otp-relay-secret': ADMIN_OTP_RELAY_SECRET, ...(options.headers || {}) }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function sendStoreBackup() {
+  if (!STORE_BACKUP_ENABLED || backupState.inFlight) return false;
+  if (!backupState.armed && !dbMeaningful()) return false; // seed backup kabhi nahi
+  backupState.armed = true;
+  backupState.inFlight = true;
+  try {
+    const { filename, content } = encryptBackup();
+    const res = await relayBackupFetch('/store/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename,
+        content_b64: content.toString('base64'),
+        counts: dbCounts(),
+        meaningful: true
+      })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok !== true || body.pinned !== true) {
+      throw new Error(`relay backup HTTP ${res.status} pinned=${body.pinned === true}`);
+    }
+    backupState.dirty = false;
+    backupState.lastBackupAt = new Date().toISOString();
+    backupState.lastBackupOk = true;
+    backupState.lastError = '';
+    console.log(`Store backup pinned: orders=${dbCounts().orders} customers=${dbCounts().customers} promos=${dbCounts().promos}`);
+    return true;
+  } catch (err) {
+    backupState.lastBackupOk = false;
+    backupState.lastError = String(err && err.message || err).slice(0, 160);
+    console.error(`Store backup failed: ${backupState.lastError}`);
+    scheduleStoreBackup(60000); // ek minute baad dobara try, data dirty rahega
+    return false;
+  } finally {
+    backupState.inFlight = false;
+  }
+}
+function scheduleStoreBackup(delayMs) {
+  if (!STORE_BACKUP_ENABLED) return;
+  if (!backupState.armed && !dbMeaningful()) return;
+  backupState.armed = true;
+  backupState.dirty = true;
+  if (backupState.timer) clearTimeout(backupState.timer);
+  let wait = delayMs === undefined ? BACKUP_DEBOUNCE_MS : delayMs;
+  if (backupState.lastBackupAt) {
+    const since = Date.now() - new Date(backupState.lastBackupAt).getTime();
+    wait = Math.max(wait, BACKUP_MIN_INTERVAL_MS - since);
+  }
+  backupState.timer = setTimeout(() => {
+    backupState.timer = null;
+    sendStoreBackup().catch(() => {});
+  }, Math.max(0, wait));
+  if (backupState.timer.unref) backupState.timer.unref();
+}
+// Boot par seed/khali db mile (redeploy ke baad) to pinned backup se
+// auto-restore. Restore chalte waqt badlav wali request 503 se rukti
+// hai taaki seed par naya order/customer ban kar restore se na dabe.
+async function restoreStoreBackupIfSeed() {
+  if (!STORE_BACKUP_ENABLED) return;
+  if (dbMeaningful()) {
+    backupState.armed = true;
+    scheduleStoreBackup(20000); // pin missing/stale ho to taaza backup bhej do
+    return;
+  }
+  backupState.restoring = true;
+  try {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const res = await relayBackupFetch('/store/backup/latest');
+        if (res.status === 404) {
+          console.log('Store backup: koi pinned backup nahi mila, seed se shuru.');
+          return;
+        }
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.ok !== true || !body.content_b64) {
+          throw new Error(`relay latest HTTP ${res.status}`);
+        }
+        const payload = decryptBackup(Buffer.from(body.content_b64, 'base64'));
+        const restored = normalizeDb(payload.db);
+        if (!dbMeaningful(restored)) {
+          console.log('Store backup: pinned backup bhi seed jaisa hai, restore skip.');
+          return;
+        }
+        db = restored;
+        saveDBFile();
+        backupState.armed = true;
+        backupState.restoredAt = new Date().toISOString();
+        backupState.restoredCounts = dbCounts();
+        console.log(`Store backup restored: orders=${dbCounts().orders} customers=${dbCounts().customers} promos=${dbCounts().promos} products=${dbCounts().products}`);
+        return;
+      } catch (err) {
+        console.error(`Store backup restore attempt ${attempt} failed: ${String(err && err.message || err).slice(0, 160)}`);
+        if (attempt < 3) await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
+  } finally {
+    backupState.restoring = false;
+  }
+}
+function backupStatus() {
+  return {
+    enabled: STORE_BACKUP_ENABLED,
+    armed: backupState.armed,
+    dirty: backupState.dirty,
+    restoring: backupState.restoring,
+    lastBackupAt: backupState.lastBackupAt,
+    lastBackupOk: backupState.lastBackupOk,
+    lastError: backupState.lastError,
+    restoredAt: backupState.restoredAt,
+    restoredCounts: backupState.restoredCounts,
+    counts: dbCounts(),
+    meaningful: dbMeaningful()
+  };
 }
 
 // ---------- Settings, secrets, customer account, UPI ----------
@@ -1513,7 +1747,21 @@ const server = http.createServer(async (req, res) => {
         upiEnabled: upiReady(s),
         loginRequired: s.loginRequired,
         googleEnabled: googleReady(s),
-        emailOtpEnabled: emailOtpReady(s)
+        emailOtpEnabled: emailOtpReady(s),
+        // Redeploy ke baad pinned backup se data wapas aa raha ho to
+        // frontend/user ko pata chale ki kuch second rukna hai
+        backupEnabled: STORE_BACKUP_ENABLED,
+        restoring: backupState.restoring
+      });
+    }
+
+    // Auto-restore chalte waqt badlav wali request roko (ack chhod kar),
+    // warna seed db par bana naya data restore se dab jayega.
+    if (backupState.restoring && req.method !== 'GET' && req.method !== 'HEAD' &&
+        p.startsWith('/api/') && !p.endsWith('/ack')) {
+      return sendJSON(res, 503, {
+        error: 'Store is starting and restoring its data. Please try again in a few seconds.',
+        restoring: true
       });
     }
 
@@ -2336,6 +2584,16 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 200, { ok: true, promo: promoSummary(removed) });
       }
 
+      // Encrypted backup ki haalat / turant backup (admin bot + jaanch ke liye)
+      if (p === '/api/admin/relay/backup-status' && req.method === 'GET') {
+        return sendJSON(res, 200, { ok: true, backup: backupStatus() });
+      }
+      if (p === '/api/admin/relay/backup-now' && req.method === 'POST') {
+        const sent = await sendStoreBackup();
+        audit('admin_relay_backup_now', { sent });
+        return sendJSON(res, sent ? 200 : 502, { ok: sent, backup: backupStatus() });
+      }
+
       return sendJSON(res, 404, { error: 'Not found' });
     }
 
@@ -2592,11 +2850,29 @@ server.requestTimeout = 30000;
 // chal rahi request poori karke saaf band ho jao
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 5000).unref();
+    // Redeploy par band hone se pehle pending backup bhej do, taaki
+    // aakhri badlav bhi pinned backup mein chala jaye (max ~4 second).
+    const flush = (STORE_BACKUP_ENABLED && backupState.armed && backupState.dirty)
+      ? Promise.race([
+          sendStoreBackup().catch(() => false),
+          new Promise((r) => setTimeout(() => r(false), 4000))
+        ])
+      : Promise.resolve(false);
+    flush.finally(() => {
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 5000).unref();
+    });
   });
 }
 server.listen(PORT, () => {
+  // Seed db ho to pinned backup se auto-restore, meaningful db ho to
+  // taaza backup schedule. Har 6 ghante bina badlav ke bhi backup jaye.
+  restoreStoreBackupIfSeed().catch(() => {});
+  const periodic = setInterval(() => {
+    if (backupState.armed) scheduleStoreBackup(0);
+  }, 6 * 60 * 60 * 1000);
+  if (periodic.unref) periodic.unref();
+  console.log(`Store backup: ${STORE_BACKUP_ENABLED ? 'ON (encrypted, relay se order-bot DM mein pin, boot par auto-restore)' : 'OFF (ADMIN_OTP_RELAY_SECRET/relay URL set karo)'}`);
   console.log(`OTT MARKET store chal raha hai: http://localhost:${PORT}`);
   console.log(`Telegram payment: ${PAYMENT_ENABLED ? 'ON (@' + TELEGRAM_BOT_USERNAME + ')' : 'OFF (env vars set karne par on hoga)'}`);
   console.log(`Admin login OTP: ${OTP_DIRECT ? 'ON (direct mode, server Telegram par OTP bhejega)' : OTP_RELAY ? 'ON (relay mode, poller pending OTP lekar bhejega)' : 'OFF (sirf password chalega)'}`);

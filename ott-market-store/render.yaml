@@ -49,3 +49,15 @@ services:
       # Na set karo to default Ottmarketorderbot chalega.
       - key: ORDER_BOT_USERNAME
         sync: false
+      # Encrypted backup relay URL (default ott-relay hi hai; boot par
+      # seed db mile to pinned backup se auto-restore hota hai).
+      - key: STORE_BACKUP_RELAY_URL
+        sync: false
+      # Email OTP env fallback: admin panel ki settings backup se wapas
+      # aati hain, ye sirf extra safety hai.
+      - key: EMAIL_PROVIDER
+        sync: false
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false

@@ -61,6 +61,13 @@ standalone banaya gaya hai. Kaam bilkul wahi hai:
    website wallet top-up (user, amount, UTR) bhejti hai, relay OTT MARKET
    jaisa bill @Ottmarketorderbot se sirf Roy ke DM mein Approve/Reject
    button ke saath bhejta hai (top-up id se dedupe). Roy button dabaye to
+   Store backup: `ADMIN_OTP_RELAY_SECRET` se `POST /store/backup` par
+   store encrypted db backup bhejta hai; relay use @Ottmarketorderbot se
+   sirf Roy ke private DM mein bhej kar PIN kar deta hai (admin-bot DM
+   mein OSINT backup pin hai, dono takrayein nahi isliye alag DM), purana
+   backup message delete ho jata hai. `GET /store/backup/latest` (wahi
+   secret) pinned file wapas deta hai taaki store redeploy ke baad
+   auto-restore kar sake. Seed/khali backup reject hota hai.
    decision secret ke saath website ke `POST /relay/topup-decide` par
    wapas jata hai aur bill message update ho jata hai; sirf Roy ka button
    chalta hai. Optional `OSINT_URL` (default Railway wala OSINT URL).)
