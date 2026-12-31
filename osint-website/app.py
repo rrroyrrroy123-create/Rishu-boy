@@ -588,7 +588,7 @@ def run_custom_api(api, value):
     url = api["url"].replace("{input}", quote(value.strip(), safe=""))
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or is_private_host(parsed.hostname):
-        raise ValueError("This API is not configured safely. Ask the admin to check it.")
+        raise ValueError("This API is not configured safely. Please contact support.")
     headers = {}
     key = api.get("key", "")
     if key:
@@ -716,6 +716,8 @@ footer h4{color:#fff;margin:0 0 12px}footer a{display:block;color:#bcd2f5;paddin
 """
 
 def page(title, body, d=None, user=None, hero=""):
+    # Public header/footer/drawer mein Admin ka koi link/button nahi hai
+    # (Roy ki marzi) — admin panel sirf seedha /admin likhne se khulta hai.
     s = (d or SEED)["settings"]
     me = find_user(d, user) if (d and user) else None
     balance = fmt_money(me["wallet_paise"]) if me else ""
@@ -803,7 +805,7 @@ Pay only per lookup from your wallet — if a lookup finds nothing, your money c
         ("What if a lookup finds no result?",
          "You get an automatic refund. If the lookup fails, the input is invalid, or no result is found, the full amount is returned to your wallet instantly and shown in your lookup history as refunded."),
         ("How do I add money to my wallet?",
-         "Top-up is manual right now: pay by UPI using the details on the Wallet page, then submit the amount and your UPI reference (UTR) number there. The admin verifies the payment and credits your wallet. There is no automatic payment gateway yet, so credit can take some time."),
+         "Top-up is manual right now: pay by UPI using the details on the Wallet page, then submit the amount and your UPI reference (UTR) number there. Our team verifies the payment and credits your wallet. There is no automatic payment gateway yet, so credit can take some time."),
         ("What is the welcome bonus?",
          f"Every new account gets {bonus} free wallet credit on signup, so you can try the tools before adding any money."),
         ("Where can I see my past lookups and charges?",
@@ -820,7 +822,7 @@ Pay only per lookup from your wallet — if a lookup finds nothing, your money c
 <div class="card"><div class="step-num">1</div><h3>Register &amp; get {bonus} credit</h3>
 <p>Create a free account and {bonus} welcome bonus is added to your wallet instantly. Try the tools right away.</p></div>
 <div class="card"><div class="step-num">2</div><h3>Top up your wallet</h3>
-<p>Add money by UPI and submit your payment reference on the Wallet page. The admin verifies it and credits your balance (manual approval, no payment gateway yet).</p></div>
+<p>Add money by UPI and submit your payment reference on the Wallet page. Our team verifies it and credits your balance (manual approval, no payment gateway yet).</p></div>
 <div class="card"><div class="step-num">3</div><h3>Run lookups, get clean reports</h3>
 <p>Each lookup deducts its shown price and gives a structured result table with raw data. Your full history stays saved in your account.</p></div>
 </div>
@@ -844,7 +846,7 @@ LEGAL = {
     "refund": ("Refund Policy", [
         "If a lookup fails, the input is invalid, or no result is found, the full lookup amount is refunded to your wallet automatically and instantly.",
         "Successful lookups that return a result are not refundable.",
-        "Wallet top-ups are verified manually by the admin. If a payment cannot be verified, contact support with your UPI reference number.",
+        "Wallet top-ups are verified manually by our team. If a payment cannot be verified, contact support with your UPI reference number.",
         "Welcome bonus credit is for using lookups on this site and cannot be withdrawn as cash."]),
 }
 
@@ -1000,9 +1002,9 @@ document.querySelectorAll('.tool-card').forEach(c=>c.style.display=c.dataset.nam
 <div class="balance">{fmt_money(me['wallet_paise'])}</div>
 <p class="small">Lookups deduct from this balance. Failed or no-result lookups are refunded automatically.</p></div>
 <h2>Add money (UPI, manual approval)</h2>
-<div class="banner banner-blue">ℹ️ Top-up is <b>manual / admin-approved</b> right now — there is no automatic
+<div class="banner banner-blue">ℹ️ Top-up is <b>manual approval</b> right now — there is no automatic
 payment gateway yet. {upi} After paying, submit the amount and your UPI reference (UTR) number below.
-The admin verifies the payment and credits your wallet.</div>
+Our team verifies the payment and credits your wallet.</div>
 <form method="post" action="/wallet/topup" class="card" style="margin-top:18px">
 <label>Amount paid (₹)<input name="amount" type="number" min="1" step="1" required placeholder="100"></label>
 <label>UPI reference / UTR number<input name="utr" required placeholder="12-digit UTR from your UPI app"></label>
@@ -1307,13 +1309,13 @@ The key is stored on the server only, masked here, and never shown to users.</p>
                 d = load()
                 if any(r["utr"] == utr and r["status"] in ("pending", "approved")
                        for r in d["topup_requests"]):
-                    return self.redirect("/wallet?msg=" + quote("This UTR is already submitted. Please wait for admin approval."))
+                    return self.redirect("/wallet?msg=" + quote("This UTR is already submitted. Please wait for approval."))
                 d["topup_requests"].append({"id": secrets.token_hex(4), "user": user, "amount": amount,
                                             "utr": utr, "note": str(f.get("note", ""))[:120],
                                             "status": "pending", "time": now_iso()})
                 save(d)
             return self.redirect("/wallet?msg=" + quote(
-                f"Top-up request of {fmt_money(amount)} submitted. Admin will verify your UPI payment and credit your wallet."))
+                f"Top-up request of {fmt_money(amount)} submitted. Our team will verify your UPI payment and credit your wallet."))
         if path == "/admin/login":
             if not _admin_rate_ok(self.client_ip()):
                 return self.redirect("/admin?err=" + quote(
