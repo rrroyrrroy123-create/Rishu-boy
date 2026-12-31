@@ -52,6 +52,11 @@ from zoneinfo import ZoneInfo
 # Optional: OSINT_OTP_RELAY_SECRET -> Rishu OSINT website ka admin OTP
 #   bhejne ke liye alag secret (website par OTP_RELAY_SECRET naam se wahi
 #   value). Set na ho to /osint/admin-otp band rehta hai, relay chalta hai.
+#   Wahi secret OSINT wallet top-up bill (/osint/topup-bill, order bot se
+#   Roy ke DM mein Approve/Reject button ke saath) aur button ke decision
+#   ko website par wapas bhejne (/relay/topup-decide) mein bhi chalta hai.
+# Optional: OSINT_URL -> Rishu OSINT website ka URL (decision wapas bhejne
+#   ke liye; set na ho to neeche wala default Railway URL chalega).
 # Optional: ROY_CHAT_ID, STATE_FILE, POLL_SECONDS, PORT (Render khud deta hai)
 OTP_BOT = "otp"
 ORDER_BOT = "order"
@@ -263,7 +268,8 @@ def _ack_quietly(secret, path, ids, label):
 def empty_state():
     return {"version": 1, "offset": None, "admin_offset": None, "bills": {},
             "forwards": {}, "orders": {}, "customers": {}, "pending_links": {},
-            "sent_notifications": {}, "sent_otps": {}}
+            "sent_notifications": {}, "sent_otps": {},
+            "sent_osint_topups": {}}
 
 
 def load_state(path=BILL_MAP_FILE):
@@ -279,7 +285,7 @@ def load_state(path=BILL_MAP_FILE):
         if key in state:
             base[key] = state[key]
     for key in ("bills", "forwards", "orders", "customers", "pending_links",
-                "sent_notifications", "sent_otps"):
+                "sent_notifications", "sent_otps", "sent_osint_topups"):
         if not isinstance(base[key], dict):
             base[key] = {}
     if not isinstance(base.get("admin_offset"), int):
@@ -315,6 +321,8 @@ def prune_state(state):
     state["sent_notifications"] = _prune_bucket(
         state.get("sent_notifications", {}), MAX_SENT_NOTIFICATIONS)
     otp_cutoff = time.time() - SENT_OTP_TTL
+    state["sent_osint_topups"] = _prune_bucket(
+        state.get("sent_osint_topups", {}), MAX_SENT_NOTIFICATIONS)
     state["sent_otps"] = _prune_bucket({
         cid: e for cid, e in state.get("sent_otps", {}).items()
         if isinstance(e, dict) and e.get("created_at", 0) >= otp_cutoff
@@ -1425,7 +1433,8 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll
         # Pehli baar: purane pending update ignore karo, warna relay chalu
         # hote hi purane reply/message achanak customer ko ja sakte hain
         data = telegram_call(helper, "getUpdates", {
-            "offset": -1, "timeout": 0, "limit": 1, "allowed_updates": ["message"],
+            "offset": -1, "timeout": 0, "limit": 1,
+            "allowed_updates": ["message", "callback_query"],
         })
         results = data.get("result") or []
         state["offset"] = (results[-1]["update_id"] + 1) if results else 0
@@ -1438,11 +1447,24 @@ def poll_bot_updates_once(state, save_path=BILL_MAP_FILE, helper=None, long_poll
     offset = state["offset"]
     data = telegram_call(helper, "getUpdates", {
         "offset": offset, "timeout": long_poll, "limit": 100,
-        "allowed_updates": ["message"],
+        "allowed_updates": ["message", "callback_query"],
     }, timeout=long_poll + 15)
     for update in sorted(data.get("result") or [], key=lambda u: u.get("update_id", 0)):
         update_id = update.get("update_id")
         if not isinstance(update_id, int) or update_id < offset:
+            continue
+        if update.get("callback_query"):
+            # OSINT top-up Approve/Reject button: website call slow ho
+            # sakti hai, isliye state lock ke bahar (state badalta nahi)
+            try:
+                handle_osint_topup_callback(update)
+            except Exception as err:
+                print("osint topup callback error id=%s err=%s"
+                      % (update_id, type(err).__name__), flush=True)
+            offset = update_id + 1
+            with _state_lock:
+                state["offset"] = offset
+                save_state(state, save_path)
             continue
         # handle_update state badalta hai, isliye lock ke andar
         with _state_lock:
@@ -1644,10 +1666,235 @@ def handle_osint_backup_latest(header_secret, fetch_fn=None, now=None):
                  "content_b64": base64.b64encode(content).decode()}
 
 
+# ---------- Rishu OSINT wallet top-up bill (order bot) ----------
+# Website par user UPI top-up (amount + UTR) submit kare to website yahan
+# structured data bhejti hai; hum OTT MARKET bill jaisa message
+# @Ottmarketorderbot se sirf Roy ke private DM mein Approve/Reject button
+# ke saath bhejte hain — kisi channel/group/customer ko kabhi nahi, aur
+# Roy ka personal username customer ko isse kabhi nahi dikhta. Caller
+# chat_id/text nahi chun sakta: destination aur format yahin fixed hai.
+# Button dabne par decision secret ke saath website ko wapas jata hai;
+# website pending check ke saath ek hi baar credit karti hai, isliye
+# admin panel + button dono se approve ho jaye tab bhi double credit nahi.
+OSINT_TOPUP_MAX = 30             # ek ghante mein zyada se zyada itne bill
+OSINT_TOPUP_WINDOW = 3600
+_osint_topup_hits = []           # timestamps, sirf memory mein
+_TOPUP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
+_TOPUP_CALLBACK_RE = re.compile(
+    r"^osint_topup:(approved|rejected):([A-Za-z0-9_-]{4,32})$")
+_shared_state = None             # main() poll threads wala state yahan deta hai
+
+
+def osint_url():
+    return ((os.environ.get("OSINT_URL") or
+             "https://rishu-osint-production-8a61757e.up.railway.app")
+            .strip().rstrip("/"))
+
+
+def _clean_field(value, limit):
+    """Bill ki ek line mein jane wala field: newline hatao taaki koi
+    nakli bill line na bana sake, lambai bandho."""
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def _fmt_rupees(paise):
+    paise = int(paise)
+    return "₹%d" % (paise // 100) if paise % 100 == 0 else "₹%.2f" % (paise / 100)
+
+
+def format_osint_topup_bill(payload):
+    """Payload sahi ho to (topup_id, bill_text), warna None."""
+    if not isinstance(payload, dict):
+        return None
+    topup_id = str(payload.get("id", ""))
+    amount = payload.get("amount_paise")
+    utr = _clean_field(payload.get("utr"), 40)
+    user_id = _clean_field(payload.get("user_id"), 80)
+    if (not _TOPUP_ID_RE.match(topup_id)
+            or not isinstance(amount, int) or isinstance(amount, bool)
+            or not 1 <= amount <= 10000000
+            or len(utr) < 6 or not user_id):
+        return None
+    lines = [
+        "🧾 Rishu OSINT — Wallet Top-up Bill",
+        "━━━━━━━━━━━━━━",
+        "Website: Rishu OSINT",
+        "Top-up ID: %s" % topup_id,
+        "Naam: %s" % (_clean_field(payload.get("name"), 60) or "-"),
+        "User ID / Email: %s" % user_id,
+        "━━━━━━━━━━━━━━",
+        "Amount: %s" % _fmt_rupees(amount),
+        "UTR: %s" % utr,
+    ]
+    note = _clean_field(payload.get("note"), 120)
+    if note:
+        lines.append("Note: %s" % note)
+    lines += [
+        "Payment: UPI (UTR submit hua hai, verify karo)",
+        "Time: %s" % (_clean_field(payload.get("time_ist"), 40) or "-"),
+        "━━━━━━━━━━━━━━",
+        "UPI app/bank mein UTR check karke neeche Approve ya Reject dabao. "
+        "Approve par user ke wallet mein paisa turant jud jayega.",
+    ]
+    return topup_id, "\n".join(lines)
+
+
+def handle_osint_topup_bill(header_secret, raw_body, send_fn=None, now=None,
+                            state=None, save_path=BILL_MAP_FILE):
+    """POST /osint/topup-bill ka core. Wapas (http_code, dict).
+    Bill sirf Roy ke DM mein order bot se jata hai; top-up id se dedupe,
+    taaki website dobara bheje to duplicate bill na jaye."""
+    global _osint_topup_hits
+    now = time.time() if now is None else now
+    expected = osint_otp_secret()
+    if not expected:
+        return 503, {"ok": False, "error": "topup bill relay not configured"}
+    if not hmac.compare_digest(str(header_secret or ""), expected):
+        return 401, {"ok": False, "error": "unauthorized"}
+    try:
+        payload = json.loads(raw_body or b"{}")
+    except Exception:
+        payload = None
+    formatted = format_osint_topup_bill(payload)
+    if not formatted:
+        return 400, {"ok": False, "error": "bad topup payload"}
+    topup_id, text = formatted
+    if state is None:
+        state = _shared_state if _shared_state is not None else load_state(save_path)
+    buttons = [[
+        {"text": "✅ Approve", "callback_data": "osint_topup:approved:" + topup_id},
+        {"text": "❌ Reject", "callback_data": "osint_topup:rejected:" + topup_id},
+    ]]
+    with _state_lock:
+        state.setdefault("sent_osint_topups", {})
+        if topup_id in state["sent_osint_topups"]:
+            return 200, {"ok": True, "duplicate": True}
+        _osint_topup_hits = [t for t in _osint_topup_hits
+                             if now - t < OSINT_TOPUP_WINDOW]
+        if len(_osint_topup_hits) >= OSINT_TOPUP_MAX:
+            return 429, {"ok": False, "error": "too many topup bills, wait a bit"}
+        _osint_topup_hits.append(now)
+        try:
+            result = (send_fn or (lambda t, b: send_telegram(
+                ORDER_BOT, t, buttons=b)))(text, buttons)
+        except Exception as err:
+            print("osint topup bill send failed err=%s" % type(err).__name__,
+                  flush=True)
+            return 502, {"ok": False, "error": "telegram send failed"}
+        # Dedupe pehle disk par pakka karo, phir website ko ok bolo
+        state["sent_osint_topups"][topup_id] = {
+            "created_at": now,
+            "message_id": (result or {}).get("message_id")
+            if isinstance(result, dict) else None}
+        save_state(state, save_path)
+    print("osint topup bill sent id=%s" % topup_id, flush=True)
+    return 200, {"ok": True}
+
+
+def osint_topup_decide(topup_id, decision):
+    """Decision website ko secret ke saath wapas bhejo, parsed JSON lo.
+    Website pending check se ek hi baar credit karti hai (idempotent)."""
+    req = urllib.request.Request(
+        osint_url() + "/relay/topup-decide",
+        data=json.dumps({"id": topup_id, "decision": decision}).encode(),
+        headers={"Content-Type": "application/json",
+                 "x-osint-otp-secret": osint_otp_secret()},
+        method="POST")
+    with urllib.request.urlopen(req, timeout=65) as resp:
+        return json.loads(resp.read().decode())
+
+
+def handle_osint_topup_callback(update, decide_fn=None, answer_fn=None,
+                               edit_fn=None):
+    """Order bot par Approve/Reject button dabne ka handler.
+    Sirf Roy (private chat) ka button chalta hai; baaki sab ignore.
+    Decision ke baad bill message update ho jata hai aur button hat
+    jate hain. Website se baat na ho to button rehte hain, dobara dabao."""
+    callback = update.get("callback_query") or {}
+    match = _TOPUP_CALLBACK_RE.match(str(callback.get("data") or ""))
+    message = callback.get("message") or {}
+    chat_id = (message.get("chat") or {}).get("id")
+    from_id = (callback.get("from") or {}).get("id")
+    if not match or chat_id != ROY_CHAT_ID or from_id != ROY_CHAT_ID:
+        return False
+    decision, topup_id = match.group(1), match.group(2)
+    callback_id = callback.get("id")
+    message_id = message.get("message_id")
+
+    def answer(text):
+        if not callback_id:
+            return
+        try:
+            (answer_fn or (lambda cid, t: telegram_call(
+                ORDER_BOT, "answerCallbackQuery",
+                {"callback_query_id": cid, "text": t})))(callback_id, text)
+        except Exception:
+            pass
+
+    try:
+        result = (decide_fn or osint_topup_decide)(topup_id, decision)
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            answer("Request nahi mili")
+            result = {"ok": False, "not_found": True}
+        else:
+            print("osint topup decide failed HTTPError %s" % err.code, flush=True)
+            answer("Server se baat nahi hui, dobara dabao")
+            return False
+    except Exception as err:
+        print("osint topup decide failed err=%s" % type(err).__name__, flush=True)
+        answer("Server se baat nahi hui, dobara dabao")
+        return False
+    if not result.get("ok"):
+        if result.get("not_found"):
+            note = "⚠️ Ye top-up request website par nahi mili. Kuch credit nahi hua."
+        else:
+            answer("Server ne mana kiya, dobara dabao")
+            return False
+    elif result.get("already"):
+        if result.get("status") == "approved":
+            note = ("ℹ️ Ye top-up pehle hi approve ho chuka hai — "
+                    "dobara credit nahi hua.")
+        else:
+            note = ("ℹ️ Ye top-up pehle hi reject ho chuka hai — "
+                    "koi credit nahi hua.")
+        answer("Pehle hi decide ho chuka hai")
+    elif result.get("status") == "approved":
+        note = ("✅ Approved — %s wallet mein jud gaya (%s). Naya balance: %s"
+                % (result.get("amount", ""), result.get("user", ""),
+                   result.get("balance") or "-"))
+        answer("Approved, wallet credit ho gaya")
+    else:
+        note = ("❌ Rejected — %s ka top-up reject kar diya (%s). "
+                "Koi credit nahi hua."
+                % (result.get("amount", ""), result.get("user", "")))
+        answer("Rejected")
+    if message_id:
+        new_text = ((message.get("text") or "🧾 Rishu OSINT — Wallet Top-up Bill")
+                    + "\n━━━━━━━━━━━━━━\n" + note)
+        try:
+            (edit_fn or (lambda mid, t: telegram_call(
+                ORDER_BOT, "editMessageText",
+                {"chat_id": ROY_CHAT_ID, "message_id": mid, "text": t,
+                 "reply_markup": {"inline_keyboard": []}})))(message_id, new_text)
+        except Exception as err:
+            # Edit fail ho to alag message bhej do, taaki Roy ko pata chale
+            print("osint topup bill edit failed err=%s" % type(err).__name__,
+                  flush=True)
+            try:
+                send_telegram(ORDER_BOT, note, reply_to=message_id)
+            except Exception:
+                pass
+    print("osint topup decided id=%s status=%s already=%s"
+          % (topup_id, result.get("status"), bool(result.get("already"))),
+          flush=True)
+    return True
+
+
 class _HealthHandler(BaseHTTPRequestHandler):
     """Render health check / cron-job.org ping ke liye chhota sa jawab.
     Koi secret, state ya customer data kabhi nahi dikhata.
-    POST routes: /osint/admin-otp aur /osint/backup (upar dekho)."""
+    POST routes: /osint/admin-otp, /osint/backup aur /osint/topup-bill."""
 
     def _reply(self, code, body, ctype="text/plain"):
         self.send_response(code)
@@ -1669,9 +1916,10 @@ class _HealthHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.split("?")[0]
-        if route not in ("/osint/admin-otp", "/osint/backup"):
+        if route not in ("/osint/admin-otp", "/osint/backup",
+                         "/osint/topup-bill"):
             return self._reply(404, b"")
-        limit = 4096 if route == "/osint/admin-otp" else 22 * 1024 * 1024
+        limit = (22 * 1024 * 1024 if route == "/osint/backup" else 8192)
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -1680,8 +1928,9 @@ class _HealthHandler(BaseHTTPRequestHandler):
             return self._reply(413, b'{"ok": false, "error": "too large"}',
                                "application/json")
         raw = self.rfile.read(length) if length > 0 else b""
-        handler = (handle_osint_otp if route == "/osint/admin-otp"
-                   else handle_osint_backup)
+        handler = {"/osint/admin-otp": handle_osint_otp,
+                   "/osint/backup": handle_osint_backup,
+                   "/osint/topup-bill": handle_osint_topup_bill}[route]
         code, obj = handler(self.headers.get("x-osint-otp-secret"), raw)
         self._reply(code, json.dumps(obj).encode(), "application/json")
 
@@ -1741,8 +1990,10 @@ def main():
         poll_seconds = max(1, int(os.environ.get("POLL_SECONDS") or 2))
     except ValueError:
         poll_seconds = 2
-    start_health_server()
+    global _shared_state
     state = load_state()
+    _shared_state = state  # top-up bill dedupe bhi isi state mein rahe
+    start_health_server()
     print("ott relay started (fast threaded mode)", flush=True)
     # Speed fix: pehle sab kaam ek hi line mein hota tha — ek slow server
     # call OTP, bill aur admin command sab ko rokti thi. Ab har kaam alag

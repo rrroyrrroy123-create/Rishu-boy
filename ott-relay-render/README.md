@@ -56,7 +56,14 @@ standalone banaya gaya hai. Kaam bilkul wahi hai:
    Wahi secret `POST /osint/backup` par bhi chalta hai: website encrypted
    backup file bhejti hai, relay use @panalrishubot se sirf Roy ke private
    DM mein document bhejta hai — caption fixed hai (website URL + date),
-   caller chat_id/caption nahi chun sakta, filename pattern bandha hai.)
+   caller chat_id/caption nahi chun sakta, filename pattern bandha hai.
+   Wahi secret `POST /osint/topup-bill` par bhi chalta hai: Rishu OSINT
+   website wallet top-up (user, amount, UTR) bhejti hai, relay OTT MARKET
+   jaisa bill @Ottmarketorderbot se sirf Roy ke DM mein Approve/Reject
+   button ke saath bhejta hai (top-up id se dedupe). Roy button dabaye to
+   decision secret ke saath website ke `POST /relay/topup-decide` par
+   wapas jata hai aur bill message update ho jata hai; sirf Roy ka button
+   chalta hai. Optional `OSINT_URL` (default Railway wala OSINT URL).)
 3. Deploy karo. Log mein `ott relay started` aana chahiye.
 4. **Sleep rokne ke liye:** cron-job.org par is service ke URL
    (`https://<service>.onrender.com/healthz`) par har 5 minute ka ping lagao,

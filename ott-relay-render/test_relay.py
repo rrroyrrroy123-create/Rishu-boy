@@ -501,5 +501,91 @@ check("auto-restore latest: pin na ho to 404", code == 404)
 os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
 relay._osint_backup_hits = []; relay._osint_latest_hits = []
 
+
+# ---- 11. Rishu OSINT top-up bill + Approve/Reject button ----
+os.environ["OSINT_OTP_RELAY_SECRET"] = "test-osint-secret"
+relay._osint_topup_hits = []
+_topup_state = relay.empty_state()
+_topup_path = os.path.join(tmp, "topup-state.json")
+bills = []
+def _fake_bill(text, buttons):
+    bills.append((text, buttons))
+    return {"message_id": 777}
+_topup_body = json.dumps({
+    "id": "abc123def456", "user_id": "test@example.com", "name": "Test User",
+    "amount_paise": 5000, "utr": "123456789012", "note": "",
+    "time_ist": "31 Dec 2026, 11:00 AM IST"}).encode()
+code, _ = relay.handle_osint_topup_bill(
+    "galat", _topup_body, send_fn=_fake_bill,
+    state=_topup_state, save_path=_topup_path)
+check("osint topup bill: galat secret 401, kuch nahi gaya",
+      code == 401 and not bills)
+code, obj = relay.handle_osint_topup_bill(
+    "test-osint-secret", _topup_body, send_fn=_fake_bill,
+    state=_topup_state, save_path=_topup_path)
+check("osint topup bill: bill gaya, Rishu OSINT + amount + UTR saaf",
+      code == 200 and len(bills) == 1
+      and "Rishu OSINT" in bills[0][0] and "₹50" in bills[0][0]
+      and "123456789012" in bills[0][0]
+      and "test@example.com" in bills[0][0])
+check("osint topup bill: Approve/Reject button sahi callback ke saath",
+      bills[0][1][0][0]["callback_data"] == "osint_topup:approved:abc123def456"
+      and bills[0][1][0][1]["callback_data"] == "osint_topup:rejected:abc123def456")
+code, obj = relay.handle_osint_topup_bill(
+    "test-osint-secret", _topup_body, send_fn=_fake_bill,
+    state=_topup_state, save_path=_topup_path)
+check("osint topup bill: dobara bhejne par duplicate nahi",
+      code == 200 and obj.get("duplicate") is True and len(bills) == 1)
+code, _ = relay.handle_osint_topup_bill(
+    "test-osint-secret", b'{"id":"x","amount_paise":-5}',
+    send_fn=_fake_bill, state=_topup_state, save_path=_topup_path)
+check("osint topup bill: kharab payload 400", code == 400 and len(bills) == 1)
+
+def _callback(chat_id, from_id, data="osint_topup:approved:abc123def456"):
+    return {"callback_query": {"id": "cb1", "data": data,
+            "from": {"id": from_id},
+            "message": {"message_id": 777, "chat": {"id": chat_id},
+                        "text": bills[0][0]}}}
+_decides = []
+_answers = []
+_edits = []
+def _fake_decide(tid, decision):
+    _decides.append((tid, decision))
+    return {"ok": True, "status": decision, "already": False,
+            "amount": "₹50", "user": "test@example.com", "balance": "₹60"}
+ok = relay.handle_osint_topup_callback(
+    _callback(999, 999), decide_fn=_fake_decide,
+    answer_fn=lambda cid, t: _answers.append(t),
+    edit_fn=lambda mid, t: _edits.append(t))
+check("osint topup button: ajnabi ka button ignore, decision nahi gaya",
+      ok is False and not _decides)
+ok = relay.handle_osint_topup_callback(
+    _callback(relay.ROY_CHAT_ID, relay.ROY_CHAT_ID), decide_fn=_fake_decide,
+    answer_fn=lambda cid, t: _answers.append(t),
+    edit_fn=lambda mid, t: _edits.append(t))
+check("osint topup button: Roy approve -> decision gaya, bill update hua",
+      ok is True and _decides == [("abc123def456", "approved")]
+      and _edits and "Approved" in _edits[0] and "₹60" in _edits[0])
+ok = relay.handle_osint_topup_callback(
+    _callback(relay.ROY_CHAT_ID, relay.ROY_CHAT_ID),
+    decide_fn=lambda tid, d: {"ok": True, "status": "approved",
+                              "already": True, "amount": "₹50",
+                              "user": "test@example.com", "balance": "₹60"},
+    answer_fn=lambda cid, t: _answers.append(t),
+    edit_fn=lambda mid, t: _edits.append(t))
+check("osint topup button: double approve par dobara credit wala note",
+      ok is True and "dobara credit nahi" in _edits[-1])
+def _boom(tid, d):
+    raise OSError("network")
+ok = relay.handle_osint_topup_callback(
+    _callback(relay.ROY_CHAT_ID, relay.ROY_CHAT_ID,
+              "osint_topup:rejected:abc123def456"),
+    decide_fn=_boom, answer_fn=lambda cid, t: _answers.append(t),
+    edit_fn=lambda mid, t: _edits.append(t))
+check("osint topup button: server down ho to button bache, dobara dabao",
+      ok is False and "dobara dabao" in _answers[-1])
+os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
+relay._osint_topup_hits = []
+
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)
