@@ -800,6 +800,12 @@ function deleteProduct(id) {
 function changeOrderStatus(order, newStatus) {
   const previousStatus = order.status;
   const wasCancelled = previousStatus === 'Cancelled';
+  // Promo use-count bhi stock jaisa hi: cancel par wapas, dobara chalu
+  // karne par phir gino — warna use-limit wala promo cancel hue orders
+  // se hi khatam ho jata tha (promoRestored flag, ek hi baar)
+  const promo = order.promoCode
+    ? (db.promos || []).find((x) => x.code === order.promoCode)
+    : null;
   if (wasCancelled && newStatus !== 'Cancelled' && order.stockRestored) {
     for (const item of order.items) {
       const product = db.products.find((x) => x.id === item.id);
@@ -812,6 +818,10 @@ function changeOrderStatus(order, newStatus) {
       if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
     }
     order.stockRestored = false;
+    if (promo && order.promoRestored) {
+      promo.usedCount = (promo.usedCount || 0) + 1;
+      order.promoRestored = false;
+    }
   }
   order.status = newStatus;
   if (newStatus === 'Cancelled' && !wasCancelled && !order.stockRestored) {
@@ -820,6 +830,10 @@ function changeOrderStatus(order, newStatus) {
       if (product) product.stock = (product.stock || 0) + item.qty;
     }
     order.stockRestored = true;
+    if (promo && !order.promoRestored) {
+      promo.usedCount = Math.max(0, (promo.usedCount || 0) - 1);
+      order.promoRestored = true;
+    }
   }
   saveDB();
   return { previousStatus };
