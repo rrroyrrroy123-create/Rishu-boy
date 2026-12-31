@@ -235,8 +235,9 @@ document.getElementById('profileForm').addEventListener('submit', async (e) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not save. Please try again.');
-    msg.textContent = '✅ Profile saved.';
+    msg.textContent = '✅ Profile saved. Going to the home page...';
     showDashboard(data.customer);
+    setTimeout(() => { location.href = 'index.html'; }, 900);
   } catch (err) {
     msg.textContent = '❌ ' + err.message;
   }
