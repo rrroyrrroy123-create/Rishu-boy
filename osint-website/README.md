@@ -106,3 +106,19 @@ The site reads a single `DATABASE_URL` env var and works with any Postgres:
   website khud relay se secret ke saath pinned encrypted backup lekar
   restore kar leti hai — kisi ko kuch nahi karna. Khali DB ka auto backup
   kabhi nahi jata, taaki achha pinned backup dab na jaye.
+
+## Google login
+
+- Login/signup pages show **Continue with Google** on top; email + password
+  stays below as backup and keeps working for old accounts.
+- New Google sign-up gets the same ₹10 welcome bonus. If the Google email
+  matches an existing account, that account is linked (wallet and password
+  unchanged, no second bonus).
+- One-time setup by Roy (free, his own Google account): Google Cloud
+  Console → Credentials → Create Credentials → OAuth client ID → Web
+  application, with Authorized redirect URI
+  `https://rishu-osint-production-8a61757e.up.railway.app/auth/google/callback`.
+  Paste the Client ID + Client secret in `/admin` → **Google login**
+  (secret stored server-side, masked, never shown again), or set Railway
+  env `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`. It works immediately,
+  no redeploy. Until then the button says Google login is being set up.

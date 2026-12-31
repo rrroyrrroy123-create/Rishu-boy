@@ -45,6 +45,13 @@ SECRET = os.environ.get("SECRET_KEY", "").strip() or secrets.token_hex(32)
 BACKUP_KEY = os.environ.get("BACKUP_KEY", "").strip()
 SITE_URL = (os.environ.get("SITE_URL") or
             "https://rishu-osint-production-8a61757e.up.railway.app").strip().rstrip("/")
+# Google se login (OAuth). Client ID/Secret Roy apne Google account se
+# banakar admin panel mein dalta hai (settings mein save hote hain, secret
+# kabhi browser ko nahi jata) ya Railway env GOOGLE_CLIENT_ID /
+# GOOGLE_CLIENT_SECRET mein. Dono na hon to button "setup pending" bolta
+# hai aur email-password login normal chalta rehta hai.
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
 BACKUP_HOUR_IST = 3  # roz subah 3 baje IST (service late uthe to catch-up)
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 LOCK = threading.Lock()
@@ -108,7 +115,8 @@ SEED = {
     "settings": {"site_name": "Rishu OSINT",
                  "tagline": "Public information lookups, one simple wallet.",
                  "support": "@rishudark", "telegram": "https://t.me/rishudark",
-                 "instagram": "", "upi_id": "", "welcome_bonus": "10"},
+                 "instagram": "", "upi_id": "", "welcome_bonus": "10",
+                 "google_client_id": "", "google_client_secret": ""},
 }
 
 def now_iso():
@@ -1058,6 +1066,64 @@ def all_tools(d, include_off=False):
 def find_user(d, uid):
     return next((x for x in d["users"] if x["id"] == uid), None)
 
+# ---------------- Google login (OAuth 2.0) ----------------
+def google_creds(d):
+    """Env pehle, phir admin panel wali settings. Dono khali = setup pending."""
+    cid = GOOGLE_CLIENT_ID or str(d["settings"].get("google_client_id", "")).strip()
+    sec = GOOGLE_CLIENT_SECRET or str(d["settings"].get("google_client_secret", "")).strip()
+    return cid, sec
+
+def google_redirect_uri():
+    # Google par yehi exact URI register hota hai, isliye hamesha SITE_URL se
+    return SITE_URL + "/auth/google/callback"
+
+def google_login_user(d, profile):
+    """Google profile se user dhundo/banao. Returns (uid, is_new, bonus_paise).
+    - Pehle google_sub se, phir email se purana account link hota hai
+      (wallet/bonus bilkul nahi badalta, bonus dobara nahi milta).
+    - Bilkul naya user bane to welcome bonus (₹10) milta hai.
+    Caller ko LOCK ke andar load/save karna hai."""
+    sub = str(profile.get("sub", "")).strip()
+    email = str(profile.get("email", "")).strip().lower()
+    name = (str(profile.get("name", "")).strip()[:60]
+            or email.split("@")[0][:60] or "User")
+    me = next((x for x in d["users"] if sub and x.get("google_sub") == sub), None)
+    if me is None and email:
+        me = find_user(d, email)
+    if me is not None:
+        if sub and me.get("google_sub") != sub:
+            me["google_sub"] = sub
+        me["auth"] = "google+password" if me.get("hash") else "google"
+        if not me.get("name"):
+            me["name"] = name
+        return me["id"], False, 0
+    # Naya account: id = Google email. Password random hai (kisi ko pata
+    # nahi), isliye password-login is account par kaam nahi karega.
+    salt, h = hash_pw(secrets.token_urlsafe(32))
+    bonus = welcome_bonus_paise(d)
+    d["users"].append({"id": email, "name": name, "salt": salt, "hash": h,
+                       "plan": "free", "wallet_paise": bonus,
+                       "bonus_given": True, "auth": "google",
+                       "google_sub": sub})
+    d["transactions"].append({"id": secrets.token_hex(4), "user": email,
+                              "amount": bonus, "type": "bonus",
+                              "note": "Welcome bonus (Google sign up)",
+                              "time": now_iso()})
+    return email, True, bonus
+
+GOOGLE_G_SVG = ('<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">'
+  '<path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/>'
+  '<path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>'
+  '<path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/>'
+  '<path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>')
+
+def google_button_html(signup, bonus):
+    label = (f"Sign up with Google &amp; get {bonus} bonus" if signup
+             else "Continue with Google")
+    return (f'<a class="gbtn" href="/auth/google">{GOOGLE_G_SVG}'
+            f'<span>{label}</span></a>'
+            '<div class="divider"><span>or use email &amp; password</span></div>')
+
 CSS = """
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,'Segoe UI',Roboto,Arial,sans-serif;background:#eef3fa;color:#14213d}
 a{color:#0b5ed7;text-decoration:none}h1,h2,h3{color:#0a1f44}
@@ -1111,6 +1177,10 @@ pre{background:#071633;color:#cfe3ff;border-radius:14px;padding:16px;overflow:au
 .ok{background:#e6f7ec;border:1.5px solid #86d8a8;color:#0d5c34;padding:13px 16px;border-radius:12px}
 .small{font-size:13px;color:#5a6b8c}.search{max-width:540px;margin:16px auto;display:block}
 .balance{font-size:42px;font-weight:800;color:#0a1f44}
+.gbtn{display:flex;align-items:center;justify-content:center;gap:11px;width:100%;padding:13px 18px;background:#fff;color:#14213d!important;border:1.5px solid #c9d8f2;border-radius:11px;font-weight:700;font-size:15px;box-shadow:0 2px 8px rgba(10,31,68,.07)}
+.gbtn:hover{border-color:#1473ff;background:#f4f8ff}
+.divider{display:flex;align-items:center;gap:12px;margin:18px 0 4px;color:#5a6b8c;font-size:13px;font-weight:600}
+.divider::before,.divider::after{content:"";flex:1;border-top:1.5px solid #dde7f5}
 .pill-ok{background:#e6f7ec;color:#14804a;padding:3px 11px;border-radius:99px;font-weight:800;font-size:13px}
 .pill-refund{background:#fff4e0;color:#9a6200;padding:3px 11px;border-radius:99px;font-weight:800;font-size:13px}
 .pill-pend{background:#e3eeff;color:#0b5ed7;padding:3px 11px;border-radius:99px;font-weight:800;font-size:13px}
@@ -1245,7 +1315,7 @@ LEGAL = {
         "Lookups are charged per use from your prepaid wallet at the price shown before you run them. Prices can change; the price shown at the time of the lookup applies.",
         "Results come from public sources and are provided as-is. We do not guarantee that third-party data is complete or up to date."]),
     "privacy": ("Privacy Policy", [
-        "We store your account ID, name, hashed password, wallet balance, lookup history and wallet transactions so the service can work.",
+        "We store your account ID, name, hashed password, wallet balance, lookup history and wallet transactions so the service can work. If you sign in with Google, we receive your Google name and verified email to create or link your account; we never see your Google password.",
         "Passwords are stored only as secure hashes. API keys used by connected tools stay on the server and are never shown to users.",
         "We do not sell your data. Lookup inputs are saved in your own history so you can see past charges and refunds.",
         "For any privacy question, contact support from the footer links."]),
@@ -1283,8 +1353,9 @@ class H(BaseHTTPRequestHandler):
     def redirect(self, to, cookie=None):
         self.send_response(303)
         self.send_header("Location", to)
-        if cookie:
-            self.send_header("Set-Cookie", cookie)
+        for c in ([cookie] if isinstance(cookie, str) else (cookie or [])):
+            if c:
+                self.send_header("Set-Cookie", c)
         self.end_headers()
 
     def form(self):
@@ -1395,6 +1466,7 @@ document.querySelectorAll('.tool-card').forEach(c=>c.style.display=c.dataset.nam
             body = f"""<div class="box"><h2>{'Create your account' if signup else 'Welcome back'}</h2>
 {f'<p class="banner">🎁 Sign up and get <b>{bonus} welcome bonus</b> in your wallet, free.</p>' if signup else ''}
 {f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
+{google_button_html(signup, bonus)}
 <form method="post" action="{path}">
 {'<label>Your name<input name="name" required></label>' if signup else ''}
 <label>Email or mobile<input name="id" required></label>
@@ -1405,6 +1477,92 @@ Remember me — agli baar automatic login (90 din)</label>
 <button class="btn" style="width:100%">{'Sign up & get ' + bonus + ' bonus' if signup else 'Sign In'}</button></form>
 <p class="small">{'Already have an account? <a href="/login">Sign In</a>' if signup else 'New here? <a href="/signup">Create account & get ' + bonus + ' bonus</a>'}</p></div>"""
             return self.send_html(page("Sign Up" if signup else "Sign In", body, d, user))
+        if path == "/auth/google":
+            cid, sec = google_creds(d)
+            if not (cid and sec):
+                return self.redirect("/login?err=" + quote(
+                    "Google login is being set up. Please sign in with "
+                    "email and password for now."))
+            if not _rate_ok(_user_auth_hits, self.client_ip(), 30):
+                return self.redirect("/login?err=" + quote(
+                    "Too many tries. Please wait 10 minutes and try again."))
+            nonce = secrets.token_urlsafe(24)
+            exp = str(int(time.time()) + 600)
+            state = f"{nonce}:{exp}:{sign(nonce + ':' + exp)}"
+            params = "&".join([
+                "client_id=" + quote(cid, safe=""),
+                "redirect_uri=" + quote(google_redirect_uri(), safe=""),
+                "response_type=code",
+                "scope=" + quote("openid email profile", safe=""),
+                "state=" + quote(state, safe=""),
+                "prompt=select_account"])
+            cookie = (f"google_state={state}; Path=/auth; HttpOnly; "
+                      f"SameSite=Lax; Max-Age=600{self._secure_attr()}")
+            return self.redirect(
+                "https://accounts.google.com/o/oauth2/v2/auth?" + params,
+                cookie)
+        if path == "/auth/google/callback":
+            clear = "google_state=; Path=/auth; Max-Age=0; HttpOnly; SameSite=Lax"
+            def fail(msg):
+                return self.redirect("/login?err=" + quote(msg), clear)
+            if q.get("error") or not q.get("code"):
+                return fail("Google sign in was cancelled. Please try again, "
+                            "or use email and password.")
+            state = q.get("state", "")
+            cookie_state = ""
+            for part in self.headers.get("Cookie", "").split(";"):
+                part = part.strip()
+                if part.startswith("google_state="):
+                    cookie_state = part.split("=", 1)[1]
+            bits = state.rsplit(":", 2)
+            if (not cookie_state or not hmac.compare_digest(cookie_state, state)
+                    or len(bits) != 3
+                    or not hmac.compare_digest(
+                        bits[2], sign(bits[0] + ":" + bits[1]))
+                    or int(bits[1]) < time.time()):
+                return fail("Google sign in expired. Please try again.")
+            if not _rate_ok(_user_auth_hits, self.client_ip(), 30):
+                return fail("Too many tries. Please wait 10 minutes and try again.")
+            cid, sec = google_creds(d)
+            if not (cid and sec):
+                return fail("Google login is being set up. Please sign in "
+                            "with email and password for now.")
+            try:
+                token_body = "&".join([
+                    "code=" + quote(q["code"], safe=""),
+                    "client_id=" + quote(cid, safe=""),
+                    "client_secret=" + quote(sec, safe=""),
+                    "redirect_uri=" + quote(google_redirect_uri(), safe=""),
+                    "grant_type=authorization_code"]).encode()
+                req = urllib.request.Request(
+                    "https://oauth2.googleapis.com/token", data=token_body,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    tok = json.loads(r.read().decode())
+                req = urllib.request.Request(
+                    "https://openidconnect.googleapis.com/v1/userinfo",
+                    headers={"Authorization": "Bearer " + tok["access_token"]})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    profile = json.loads(r.read().decode())
+            except Exception as e:
+                print("google oauth failed:", type(e).__name__, flush=True)
+                return fail("Google sign in failed. Please try again, or "
+                            "use email and password.")
+            email = str(profile.get("email", "")).strip().lower()
+            verified = profile.get("email_verified")
+            if (not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", email)
+                    or verified not in (True, "true")):
+                return fail("Your Google email is not verified, so we could "
+                            "not sign you in. Please use email and password.")
+            with LOCK:
+                d = load()
+                uid, is_new, bonus = google_login_user(d, profile)
+                save(d)
+            dest = ("/wallet?msg=" + quote(
+                        f"Welcome! {fmt_money(bonus)} bonus added to your wallet.")
+                    if is_new else "/services")
+            return self.redirect(
+                dest, [self.user_session_cookie(uid, True), clear])
         if path == "/logout":
             return self.redirect("/", "user_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
         if path == "/wallet":
@@ -1626,6 +1784,21 @@ The key is stored on the server only, masked here, and never shown to users.</p>
 <h2>🛡️ Admin login record</h2>
 <p class="small">Every successful admin login is recorded here with the date and time (IST).</p>
 <table><tr><th>Date / Time (IST)</th><th>Method</th><th>IP</th></tr>{admin_login_rows}</table>
+<h2>🔵 Google login</h2>
+<div class="card">
+<p class="small">Status: <b>{'ON — users can sign in with Google' if all(google_creds(d)) else 'OFF — setup pending, email &amp; password login is working'}</b></p>
+<p class="small">One-time setup (free): open
+<a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener">Google Cloud Console → Credentials</a>,
+create a project if asked, then <b>Create Credentials → OAuth client ID → Web application</b>.
+Add this exact <b>Authorized redirect URI</b>:<br>
+<code>{esc(google_redirect_uri())}</code><br>
+Then paste the <b>Client ID</b> and <b>Client secret</b> below and save.
+Google login starts working at once — no redeploy needed. Never share the secret in chat.</p>
+<form method="post" action="/admin/google-settings">
+<label>Google Client ID<input name="google_client_id" value="{esc(s.get('google_client_id',''))}" placeholder="1234567890-abc.apps.googleusercontent.com"></label>
+<label>Google Client secret<input type="password" name="google_client_secret" placeholder="{'Saved (hidden) — leave empty to keep it' if s.get('google_client_secret') else 'Paste client secret'}"></label>
+<button class="btn">Save Google login settings</button></form>
+</div>
 <h2>🔐 Backup &amp; Restore</h2>
 <div class="card">
 <p class="small">Every day at <b>3:00 AM IST</b>, all data (users, wallets, lookups,
@@ -1818,7 +1991,8 @@ backup will be removed.</p>
             with LOCK:
                 d = load()
             me = find_user(d, uid)
-            if not me or not hmac.compare_digest(hash_pw(pw, me["salt"])[1], me["hash"]):
+            if (not me or not me.get("salt") or not me.get("hash")
+                    or not hmac.compare_digest(hash_pw(pw, me["salt"])[1], me["hash"])):
                 return self.redirect("/login?err=" + quote("Wrong ID or password."))
             return self.redirect("/services",
                                  self.user_session_cookie(uid, f.get("remember") == "1"))
@@ -1996,8 +2170,20 @@ backup will be removed.</p>
                         msg = f"Top-up approved. {fmt_money(req['amount'])} credited to {req['user']}."
                     else:
                         msg = "Top-up request rejected."
+                elif path == "/admin/google-settings":
+                    d["settings"]["google_client_id"] = \
+                        str(f.get("google_client_id", "")).strip()[:200]
+                    new_sec = str(f.get("google_client_secret", "")).strip()
+                    if new_sec:  # khali chhoda = purana secret waisa hi rahe
+                        d["settings"]["google_client_secret"] = new_sec[:200]
+                    msg = ("Google login is ON. Users can now sign in with Google."
+                           if all(google_creds(d)) else
+                           "Google settings saved. Add both Client ID and "
+                           "Client secret to turn Google login on.")
                 elif path == "/admin/settings":
                     for k in SEED["settings"]:
+                        if k.startswith("google_"):
+                            continue
                         if k in f:
                             d["settings"][k] = str(f[k])[:200]
                     msg = "Settings saved."
