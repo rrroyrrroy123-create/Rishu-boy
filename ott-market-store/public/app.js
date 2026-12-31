@@ -131,8 +131,10 @@ function renderBanner(keepSlide) {
   const slides = [];
 
   const ott = byCategory('OTT');
-  // New Year gift slide: 2 January 2027 (IST) ke baad apne aap hat jayegi.
-  if (Date.now() < Date.parse('2027-01-01T18:30:00.000Z')) {
+  // New Year gift slide: sirf 1 January 2027 00:00 IST se 2 January
+  // 00:00 IST tak dikhegi (posts raat 12 baje jayenge, usse pehle nahi).
+  if (Date.now() >= Date.parse('2026-12-31T18:30:00.000Z') &&
+      Date.now() < Date.parse('2027-01-01T18:30:00.000Z')) {
     slides.push(bannerSlide({
       cls: 'slide-all', tag: '🎁 NEW YEAR GIFT',
       title: 'New Year Gift: ₹20 OFF on Every Order',
