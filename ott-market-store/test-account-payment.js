@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Local test: customer account (Gmail OTP), UPI QR, UTR, approve flow.
+// Local test: customer account (Google direct login + Gmail OTP), UPI QR, UTR, approve flow.
 // Chalao: node test-account-payment.js
 // Asal email/Telegram call nahi hota — EMAIL_OTP_MOCK=1 se OTP response mein milta hai.
 const { spawn } = require('child_process');
@@ -49,7 +49,7 @@ async function req(method, urlPath, { body, cookie, headers = {} } = {}) {
   let json = null;
   try { json = JSON.parse(text); } catch { /* html */ }
   const setCookie = res.headers.get('set-cookie') || '';
-  return { status: res.status, json, text, setCookie };
+  return { status: res.status, json, text, setCookie, location: res.headers.get('location') || '' };
 }
 function cookieFrom(setCookie, name) {
   const match = setCookie.match(new RegExp(`${name}=([a-f0-9]{64})`));
@@ -286,6 +286,142 @@ async function main() {
   } finally {
     envServer.kill();
     fs.rmSync(envDataDir, { recursive: true, force: true });
+  }
+
+
+  // ---------- Google DIRECT login (mock Google, OTP nahi mangna chahiye) ----------
+  const http = require('http');
+  const mockProfiles = {
+    'code-new': { email: 'Google.New@gmail.com', email_verified: true, name: 'Google New' },
+    'code-existing': { email: 'real.user@googlemail.com', email_verified: true, name: 'Real User Google' },
+    'code-unverified': { email: 'someone@gmail.com', email_verified: false, name: 'Unverified' },
+    'code-temp': { email: 'someone@tempmail.com', email_verified: true, name: 'Temp' },
+    'code-yahoo': { email: 'someone@yahoo.com', email_verified: true, name: 'Yahoo' }
+  };
+  const mockGoogle = http.createServer((req2, res2) => {
+    let raw = '';
+    req2.on('data', (d) => { raw += d; });
+    req2.on('end', () => {
+      res2.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req2.url === '/token') {
+        const code = new URLSearchParams(raw).get('code') || '';
+        return res2.end(JSON.stringify({ access_token: code }));
+      }
+      if (req2.url === '/userinfo') {
+        const code = String(req2.headers.authorization || '').replace(/^Bearer /, '');
+        return res2.end(JSON.stringify(mockProfiles[code] || {}));
+      }
+      res2.writeHead(404); return res2.end('{}');
+    });
+  });
+  await new Promise((r) => mockGoogle.listen(3463, '127.0.0.1', r));
+  const googleDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ott-store-google-test-'));
+  const googleServer = spawn('node', ['server.js'], {
+    cwd: __dirname,
+    env: {
+      ...process.env, PORT: '3462', DATA_DIR: googleDataDir,
+      ADMIN_PASSWORD: 'test-admin-password-123',
+      SESSION_SECRET: 'test-session-secret-at-least-32-chars-long',
+      EMAIL_OTP_MOCK: '1',
+      GOOGLE_CLIENT_ID: 'test-google-client-id',
+      GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+      GOOGLE_TOKEN_URL: 'http://127.0.0.1:3463/token',
+      GOOGLE_USERINFO_URL: 'http://127.0.0.1:3463/userinfo'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let googleLog = '';
+  googleServer.stdout.on('data', (d) => { googleLog += d; });
+  googleServer.stderr.on('data', (d) => { googleLog += d; });
+  const greq = async (method, urlPath, opts = {}) => {
+    const res = await fetch('http://127.0.0.1:3462' + urlPath, {
+      method,
+      headers: {
+        ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(opts.cookie ? { Cookie: opts.cookie } : {})
+      },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      redirect: 'manual'
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* html/redirect */ }
+    return {
+      status: res.status, json, text,
+      setCookie: res.headers.get('set-cookie') || '',
+      location: res.headers.get('location') || ''
+    };
+  };
+  async function googleCallback(code, { badState = false } = {}) {
+    const start = await greq('GET', '/api/auth/google');
+    const state = new URL(start.location).searchParams.get('state');
+    const stateCookie = (start.setCookie.match(/google_state=([a-f0-9]{32})/) || [])[0] || '';
+    return greq('GET',
+      `/api/auth/google/callback?code=${encodeURIComponent(code)}&state=${badState ? '0'.repeat(32) : state}`,
+      { cookie: stateCookie });
+  }
+  try {
+    let gConfig = null;
+    for (let i = 0; i < 50 && !gConfig; i++) {
+      try {
+        const r = await fetch('http://127.0.0.1:3462/api/config');
+        if (r.ok) gConfig = await r.json();
+      } catch { /* chalu ho raha hai */ }
+      if (!gConfig) await sleep(200);
+    }
+    check('google mock server config googleEnabled', !!gConfig && gConfig.googleEnabled === true, googleLog.slice(-500));
+
+    // Naya user: Google callback -> seedha session, OTP page nahi
+    const gNew = await googleCallback('code-new');
+    check('google direct login redirect connected (otp nahi)',
+      gNew.status === 302 && gNew.location === '/account.html?google=connected', gNew.location);
+    check('google direct login session cookie mila', !!cookieFrom(gNew.setCookie, 'customer_session'));
+    check('google pending/otp cookie nahi', !/google_pending=[A-Za-z0-9]/.test(gNew.setCookie));
+    const gNewCookie = cookieFrom(gNew.setCookie, 'customer_session');
+    const gMe = await greq('GET', '/api/auth/me', { cookie: gNewCookie });
+    check('google naya account: naam Google se + googleLinked',
+      gMe.status === 200 && gMe.json.customer.name === 'Google New' &&
+      gMe.json.customer.email === 'google.new@gmail.com' && gMe.json.customer.googleLinked === true,
+      JSON.stringify(gMe.json));
+
+    // Purana user (pehle Gmail OTP se bana): Google se wahi account
+    const otpReq2 = await greq('POST', '/api/auth/otp/request', {
+      body: { email: 'realuser@gmail.com', name: 'Real User', formMs: 5000 }
+    });
+    const otpVerify2 = await greq('POST', '/api/auth/otp/verify', {
+      body: { email: 'realuser@gmail.com', otp: otpReq2.json.devOtp }
+    });
+    check('email OTP login abhi bhi chalta hai', otpVerify2.status === 200 && !!otpVerify2.json.customer.id);
+    const gExisting = await googleCallback('code-existing');
+    const gExistingCookie = cookieFrom(gExisting.setCookie, 'customer_session');
+    const gMe2 = await greq('GET', '/api/auth/me', { cookie: gExistingCookie });
+    check('google purana account wahi id + googleLinked',
+      gExisting.location === '/account.html?google=connected' &&
+      gMe2.json.customer.id === otpVerify2.json.customer.id &&
+      gMe2.json.customer.googleLinked === true,
+      JSON.stringify(gMe2.json));
+
+    // Galat state / unverified / temp / non-gmail: session bilkul nahi
+    const gBadState = await googleCallback('code-new', { badState: true });
+    check('google galat state par login nahi',
+      gBadState.location === '/account.html?google=failed' &&
+      !cookieFrom(gBadState.setCookie, 'customer_session'));
+    const gUnverified = await googleCallback('code-unverified');
+    check('google unverified email par login nahi',
+      gUnverified.location === '/account.html?google=unverified' &&
+      !cookieFrom(gUnverified.setCookie, 'customer_session'));
+    const gTemp = await googleCallback('code-temp');
+    check('google temp mail par login nahi',
+      gTemp.location === '/account.html?google=blocked' &&
+      !cookieFrom(gTemp.setCookie, 'customer_session'));
+    const gYahoo = await googleCallback('code-yahoo');
+    check('google non-gmail par login nahi',
+      gYahoo.location === '/account.html?google=blocked' &&
+      !cookieFrom(gYahoo.setCookie, 'customer_session'));
+  } finally {
+    googleServer.kill();
+    mockGoogle.close();
+    fs.rmSync(googleDataDir, { recursive: true, force: true });
   }
 
   console.log(`\n${pass} pass, ${fail} fail`);

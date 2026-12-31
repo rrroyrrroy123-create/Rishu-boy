@@ -610,7 +610,7 @@ async function loadAccountState() {
   } catch { /* guest mode */ }
   currentCustomer = null;
   if (storeConfig.loginRequired) {
-    note.innerHTML = '🔐 Please <a href="account.html">sign in with your Gmail</a> first. We will send an OTP to your Gmail, and after you verify it you can place your order.';
+    note.innerHTML = '🔐 Please <a href="account.html">sign in</a> first. Connect with Google for direct sign-in, or verify the OTP sent to your Gmail. Then you can place your order.';
     note.classList.remove('hidden');
   } else {
     note.innerHTML = '👤 <a href="account.html">Sign in with your Gmail</a> to save your orders and payment record in your account. Guest order is also available.';

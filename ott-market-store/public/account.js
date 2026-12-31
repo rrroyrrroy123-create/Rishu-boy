@@ -1,5 +1,5 @@
-// My Account: Gmail OTP sign-in (pakka rule — OTP verify hue bina login nahi),
-// profile, mere orders aur payment record. UPI QR par naam/UPI ID plain text
+// My Account: Google direct sign-in ya Gmail OTP sign-in, profile,
+// mere orders aur payment record. UPI QR par naam/UPI ID plain text
 // mein kabhi nahi dikhta, sirf QR + amount dikhta hai.
 let csrfToken = '';
 let otpEmail = '';
@@ -134,15 +134,15 @@ document.getElementById('payBox').addEventListener('submit', (e) => {
   submitUtr(form, form.dataset.utrForm, '');
 });
 
-// Google se wapas aane par: OTP step dikhao, login OTP ke baad hi hoga
+// Google se wapas aane par: direct login ho chuka hota hai, dashboard
+// checkSession() dikha deta hai. Galti ho to saaf message dikhao.
 function handleGoogleReturn() {
   const params = new URLSearchParams(location.search);
   const google = params.get('google');
   if (!google) return;
-  if (google === 'otp' && params.get('email')) {
-    document.getElementById('custEmailInput').value = params.get('email');
-    document.getElementById('otpRequestMsg').textContent =
-      '✅ Google connected. Now tap "Send OTP to My Gmail" and verify the OTP to sign in.';
+  if (google === 'connected') {
+    document.getElementById('profileMsg').textContent = '✅ Signed in with Google.';
+    document.getElementById('otpRequestMsg').textContent = '✅ Signed in with Google.';
   } else if (google === 'setup') {
     setError('Google sign-in is being set up. Please sign in with your Gmail OTP for now.');
   } else if (google === 'unverified') {

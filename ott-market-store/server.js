@@ -572,6 +572,20 @@ function emailOtpReady(s = getSettings()) {
 function googleReady(s = getSettings()) {
   return !!(s.googleClientId && s.googleClientSecret);
 }
+// Google endpoints: live par hamesha asli Google. Sirf local test
+// (production nahi + localhost URL) mein mock server chal sakta hai,
+// taaki callback ka direct-login path test ho sake.
+function googleEndpoint(envValue, fallback) {
+  if (!IS_PROD && envValue) {
+    try {
+      const u = new URL(envValue);
+      if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') return envValue;
+    } catch { /* galat URL: asli Google hi chalega */ }
+  }
+  return fallback;
+}
+const GOOGLE_TOKEN_URL = googleEndpoint(process.env.GOOGLE_TOKEN_URL, 'https://oauth2.googleapis.com/token');
+const GOOGLE_USERINFO_URL = googleEndpoint(process.env.GOOGLE_USERINFO_URL, 'https://openidconnect.googleapis.com/v1/userinfo');
 function upiReady(s = getSettings()) {
   return /^[A-Za-z0-9._-]{2,}@[A-Za-z][A-Za-z0-9]{1,}$/.test(s.upiId || '');
 }
@@ -694,11 +708,33 @@ function findCustomerByEmail(email) {
   const canon = canonicalEmail(email);
   return (db.customers || []).find((c) => canonicalEmail(c.email) === canon) || null;
 }
+// Ek Gmail = ek account: purana customer mile to wahi, naya ho to banao.
+// Google direct login aur Gmail OTP login dono yahi istemal karte hain.
+function loginOrCreateCustomer({ email, name, googleLinked }) {
+  let customer = findCustomerByEmail(email);
+  if (!customer) {
+    customer = {
+      id: 'C' + crypto.randomBytes(6).toString('hex').toUpperCase(),
+      name: cleanText(name, 60) || email.split('@')[0],
+      email, contact: '', googleLinked: !!googleLinked,
+      createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString()
+    };
+    if (!Array.isArray(db.customers)) db.customers = [];
+    db.customers.push(customer);
+  } else {
+    if (!customer.name && name) customer.name = cleanText(name, 60);
+    if (googleLinked) customer.googleLinked = true;
+    customer.lastLoginAt = new Date().toISOString();
+  }
+  saveDB();
+  return customer;
+}
 
 // Email OTP challenges: email ke hisaab se, server par sirf HMAC hash.
-// Pakka rule: Google connect ho ya email dale, Gmail OTP verify hue bina
-// customer session/login kabhi nahi milega.
-const emailOtpChallenges = new Map(); // canonicalEmail -> { otpHash, expires, attempts, lastSentAt, name, googleName }
+// Email dal kar sign in karne par Gmail OTP verify karna padega.
+// Google connect par direct login hota hai (Google khud verified
+// Gmail deta hai), uske baad OTP nahi manga jata.
+const emailOtpChallenges = new Map(); // canonicalEmail -> { otpHash, expires, attempts, lastSentAt, name }
 const EMAIL_OTP_TTL_MS = 5 * 60 * 1000;
 const EMAIL_OTP_MAX_ATTEMPTS = 5;
 const EMAIL_OTP_RESEND_MS = 60 * 1000;
@@ -832,30 +868,6 @@ function sendSmtpEmail(s, toEmail, subject, text) {
   });
 }
 
-// Google connect ke baad pending profile: signed cookie mein email+naam,
-// lekin login tabhi milega jab Gmail OTP bhi verify ho jaye (pakka rule).
-function signPendingGoogle(profile) {
-  const payload = Buffer.from(JSON.stringify({
-    email: profile.email, name: profile.name || '',
-    exp: Date.now() + 15 * 60 * 1000
-  }), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SIGNING_SECRET).update(`google-pending:${payload}`).digest('base64url');
-  return `${payload}.${sig}`;
-}
-function readPendingGoogle(req) {
-  const cookie = req.headers.cookie || '';
-  const match = cookie.match(/(?:^|;\s*)google_pending=([A-Za-z0-9_.-]+)/);
-  if (!match) return null;
-  const [payload, sig] = match[1].split('.');
-  if (!payload || !sig) return null;
-  const expected = crypto.createHmac('sha256', SIGNING_SECRET).update(`google-pending:${payload}`).digest('base64url');
-  if (!safeEqual(sig, expected)) return null;
-  try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!data.email || data.exp < Date.now()) return null;
-    return data;
-  } catch { return null; }
-}
 function baseUrl(req) {
   const env = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL;
   if (env) return env.replace(/\/$/, '');
@@ -1769,9 +1781,10 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // ---------- Customer account (Gmail OTP pakka rule) ----------
-    // Google connect ho ya email dale, Gmail par gaya OTP verify hue bina
-    // session/login kabhi nahi milega. Fake/temp mail block hai.
+    // ---------- Customer account ----------
+    // Do raste: (1) Connect with Google = direct login, OTP nahi.
+    // (2) Email dalo to Gmail par gaya OTP verify karna padega.
+    // Fake/temp mail dono par block hai, sirf asli Gmail chalega.
     if (p === '/api/auth/otp/request' && req.method === 'POST') {
       const body = await readBody(req);
       // Bot protection: honeypot bhara ho ya form palak jhapakte bhar diya
@@ -1801,14 +1814,12 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 429, { error: 'OTP already sent. Please wait 1 minute before asking for a new OTP.' });
       }
       const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-      const pendingGoogle = readPendingGoogle(req);
       emailOtpChallenges.set(canon, {
         otpHash: emailOtpHash(canon, otp),
         expires: Date.now() + EMAIL_OTP_TTL_MS,
         attempts: 0,
         lastSentAt: Date.now(),
-        name: cleanText(body.name, 60),
-        googleName: pendingGoogle && canonicalEmail(pendingGoogle.email) === canon ? pendingGoogle.name : ''
+        name: cleanText(body.name, 60)
       });
       const sent = await sendOtpEmail(email, otp);
       if (!sent) {
@@ -1858,35 +1869,18 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 401, { error: `Wrong OTP. Tries left: ${EMAIL_OTP_MAX_ATTEMPTS - challenge.attempts}.` });
       }
       emailOtpChallenges.delete(canon); // OTP ek hi baar chalega
-      // Ek Gmail = ek account (dots/+tag wale roop bhi wahi account)
-      let customer = findCustomerByEmail(email);
-      const pendingGoogle = readPendingGoogle(req);
-      const viaGoogle = !!(pendingGoogle && canonicalEmail(pendingGoogle.email) === canon);
-      if (!customer) {
-        customer = {
-          id: 'C' + crypto.randomBytes(6).toString('hex').toUpperCase(),
-          name: challenge.name || challenge.googleName || cleanText(body.name, 60) || email.split('@')[0],
-          email, contact: '', googleLinked: viaGoogle,
-          createdAt: new Date().toISOString(), lastLoginAt: new Date().toISOString()
-        };
-        if (!Array.isArray(db.customers)) db.customers = [];
-        db.customers.push(customer);
-      } else {
-        if (!customer.name && (challenge.name || challenge.googleName)) {
-          customer.name = challenge.name || challenge.googleName;
-        }
-        if (viaGoogle) customer.googleLinked = true;
-        customer.lastLoginAt = new Date().toISOString();
-      }
-      saveDB();
+      const customer = loginOrCreateCustomer({
+        email, name: challenge.name || cleanText(body.name, 60), googleLinked: false
+      });
       const { token, csrf } = createCustomerSession(customer.id);
-      audit('customer_login_ok', { ip, viaGoogle });
+      audit('customer_login_ok', { ip, viaGoogle: false });
       return sendJSON(res, 200, { ok: true, customer: customerSummary(customer), csrfToken: csrf },
         { 'Set-Cookie': customerCookie(req, token, CUSTOMER_SESSION_MS / 1000) });
     }
 
     // Google connect (plug-in): admin panel mein Client ID/secret dalte hi chalu.
-    // Google se wapas aane par bhi Gmail OTP verify karna padega, tabhi login.
+    // DIRECT login: Google verified Gmail de to seedha session banta hai,
+    // uske baad Gmail OTP bilkul nahi manga jata.
     if (p === '/api/auth/google' && req.method === 'GET') {
       const s = getSettings();
       if (!googleReady(s)) {
@@ -1924,7 +1918,7 @@ const server = http.createServer(async (req, res) => {
       const code = url.searchParams.get('code') || '';
       if (!code) return fail('failed');
       try {
-        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
@@ -1935,7 +1929,7 @@ const server = http.createServer(async (req, res) => {
         });
         const tokenData = await tokenRes.json().catch(() => null);
         if (!tokenRes.ok || !tokenData || !tokenData.access_token) return fail('failed');
-        const infoRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        const infoRes = await fetch(GOOGLE_USERINFO_URL, {
           headers: { Authorization: `Bearer ${tokenData.access_token}` }
         });
         const info = await infoRes.json().catch(() => null);
@@ -1951,11 +1945,23 @@ const server = http.createServer(async (req, res) => {
           securityLog(check.reason, info.email, ip, 'Google login blocked');
           return fail('blocked');
         }
+        // Verified Gmail mil gaya: seedha login, koi OTP nahi.
+        // Purana customer mile to wahi account, naya ho to account banta hai.
+        const customer = loginOrCreateCustomer({
+          email, name: cleanText(info.name, 60), googleLinked: true
+        });
+        const { token } = createCustomerSession(customer.id);
+        audit('customer_login_ok', { ip, viaGoogle: true });
         const https = IS_PROD || req.headers['x-forwarded-proto'] === 'https';
-        const pending = signPendingGoogle({ email, name: cleanText(info.name, 60) });
+        const clearCookie = (name) =>
+          `${name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${https ? '; Secure' : ''}`;
         res.writeHead(302, {
-          Location: `/account.html?google=otp&email=${encodeURIComponent(email)}`,
-          'Set-Cookie': `google_pending=${pending}; HttpOnly; SameSite=Lax; Path=/; Max-Age=900${https ? '; Secure' : ''}`,
+          Location: '/account.html?google=connected',
+          'Set-Cookie': [
+            customerCookie(req, token, CUSTOMER_SESSION_MS / 1000),
+            clearCookie('google_state'),
+            clearCookie('google_pending') // purana OTP-step cookie saaf
+          ],
           ...SECURITY_HEADERS
         });
         return res.end();

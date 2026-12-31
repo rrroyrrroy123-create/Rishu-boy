@@ -96,13 +96,13 @@
         <input id="setUpiId" placeholder="Your UPI ID (like yourname@bank)" maxlength="80" aria-label="UPI ID">
         <input id="setUpiName" placeholder="Payee name (shown in the customer's UPI app)" maxlength="60" aria-label="Payee name">
         <h3>Customer Login Required</h3>
-        <p class="page-sub">Keep this OFF until Google and email OTP setup is complete, so guest orders keep coming. Turn it ON only after setup is complete — then customers must sign in with Gmail OTP before checkout.</p>
+        <p class="page-sub">Keep this OFF until Google and email OTP setup is complete, so guest orders keep coming. Turn it ON only after setup is complete — then customers must sign in (Google or Gmail OTP) before checkout.</p>
         <select id="setLoginRequired" aria-label="Customer login required">
           <option value="0">OFF — Guest checkout allowed (recommended until setup is complete)</option>
-          <option value="1">ON — Gmail OTP sign-in required before checkout</option>
+          <option value="1">ON — Sign-in required before checkout (Google or Gmail OTP)</option>
         </select>
         <h3>Google Sign-In (plug-in)</h3>
-        <p class="page-sub">Paste your Google Client ID and Client Secret here to turn on the Google button. In Google Cloud Console, add this redirect URI: <b id="googleRedirectUri"></b>. Even after Google connect, the customer must verify the OTP sent to their Gmail.</p>
+        <p class="page-sub">Paste your Google Client ID and Client Secret here to turn on the Google button. In Google Cloud Console, add this redirect URI: <b id="googleRedirectUri"></b>. After Google connect, the customer is signed in directly. No OTP is needed.</p>
         <input id="setGoogleClientId" placeholder="Google Client ID" maxlength="200" aria-label="Google Client ID">
         <input id="setGoogleClientSecret" type="password" placeholder="Google Client Secret (leave empty to keep the saved one)" maxlength="200" autocomplete="new-password" aria-label="Google Client Secret">
         <h3>Email OTP (plug-in)</h3>
