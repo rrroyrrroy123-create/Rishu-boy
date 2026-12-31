@@ -178,3 +178,7 @@ footer a{color:#ffd166;font-weight:700}
 .qr-box input{background:var(--bg);border:1px solid var(--border);color:var(--text);padding:13px 16px;border-radius:12px;font-size:16px;width:100%}
 .login-note{background:var(--card2);border:1px solid var(--border);border-radius:12px;padding:12px 16px;margin-bottom:12px;font-size:14px}
 .login-note a{color:#ffd166;font-weight:800}
+.privacy-wrap .box p{color:var(--muted);margin-bottom:10px}
+.privacy-wrap .box p:last-child{margin-bottom:0}
+.privacy-wrap .box ul{color:var(--muted);margin:0 0 10px 20px;display:grid;gap:8px}
+.privacy-wrap .box a{color:#ffd166;font-weight:700;overflow-wrap:anywhere}
