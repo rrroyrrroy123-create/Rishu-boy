@@ -438,5 +438,36 @@ check("osint otp: rate limit (5/10min) par 429", code == 429)
 os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
 relay._osint_otp_hits = []
 
+
+# ---- 10. Rishu OSINT encrypted backup endpoint ----
+import base64 as _b64
+os.environ["OSINT_OTP_RELAY_SECRET"] = "test-osint-secret"
+relay._osint_backup_hits = []
+backup_sent = []
+def _fake_doc(fn, content, caption):
+    backup_sent.append((fn, content, caption))
+    return {"message_id": 4242}
+_body = json.dumps({"filename": "rishu-osint-backup-20261231-0300-IST.enc.json",
+                    "content_b64": _b64.b64encode(b"encrypted-bytes").decode(),
+                    "chat_id": -100999, "caption": "spam"}).encode()
+code, _ = relay.handle_osint_backup("galat", _body, send_fn=_fake_doc)
+check("osint backup: galat secret 401, kuch nahi gaya",
+      code == 401 and not backup_sent)
+code, obj = relay.handle_osint_backup("test-osint-secret", _body,
+                                      send_fn=_fake_doc)
+check("osint backup: sahi secret par file gayi, caption fixed (URL+date)",
+      code == 200 and obj.get("message_id") == 4242 and len(backup_sent) == 1
+      and backup_sent[0][1] == b"encrypted-bytes"
+      and "rishu-osint-production-8a61757e.up.railway.app" in backup_sent[0][2]
+      and "2026-12-31 03:00" in backup_sent[0][2]
+      and "spam" not in backup_sent[0][2])
+_bad = json.dumps({"filename": "../../etc/passwd",
+                   "content_b64": _b64.b64encode(b"x").decode()}).encode()
+code, _ = relay.handle_osint_backup("test-osint-secret", _bad,
+                                    send_fn=_fake_doc)
+check("osint backup: galat filename 400", code == 400 and len(backup_sent) == 1)
+os.environ.pop("OSINT_OTP_RELAY_SECRET", None)
+relay._osint_backup_hits = []
+
 print("\n%d pass, %d fail" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

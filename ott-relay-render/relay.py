@@ -28,8 +28,10 @@ Duplicate rokne ke liye bheji gayi notification id / OTP challenge id
 state file mein yaad rehti hai — dobara aaye to bhejo mat, sirf ack karo.
 Bhejna fail ho to ack nahi hota, agli poll mein phir try hoga.
 """
+import base64
 import hmac
 import json
+import secrets
 import os
 import re
 import sys
@@ -165,6 +167,43 @@ def send_telegram(bot, text, chat_id=ROY_CHAT_ID, reply_to=None, buttons=None,
             raise
         params.pop("reply_to_message_id", None)
         return telegram_call(bot, "sendMessage", params).get("result") or {}
+
+
+def send_document(bot, filename, content, caption, chat_id=ROY_CHAT_ID):
+    """File (document) bhejo — sirf Roy ke private DM ke liye istemal hota hai.
+    Multipart body haath se banta hai (stdlib only). Token/content log nahi hota."""
+    token = bot_token(bot)
+    if not token:
+        raise RuntimeError("bot token env missing: %s" % _TOKEN_ENV.get(bot, bot))
+    boundary = "----rishu" + secrets.token_hex(16)
+    parts = []
+    for name, value in (("chat_id", str(chat_id)), ("caption", caption)):
+        parts.append(("--" + boundary + "\r\nContent-Disposition: form-data; "
+                      'name="%s"\r\n\r\n%s\r\n' % (name, value)).encode())
+    parts.append(("--" + boundary + "\r\nContent-Disposition: form-data; "
+                  'name="document"; filename="%s"\r\n'
+                  "Content-Type: application/octet-stream\r\n\r\n"
+                  % filename).encode())
+    parts.append(content)
+    parts.append(("\r\n--" + boundary + "--\r\n").encode())
+    req = urllib.request.Request(
+        "https://api.telegram.org/bot%s/sendDocument" % token,
+        data=b"".join(parts),
+        headers={"Content-Type": "multipart/form-data; boundary=" + boundary},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as err:
+        description = ""
+        try:
+            description = json.loads(err.read().decode()).get("description", "")
+        except Exception:
+            pass
+        raise RuntimeError("telegram api error: %s" % str(description)[:200])
+    if not data.get("ok"):
+        raise RuntimeError("telegram api error: %s" % str(data.get("description", ""))[:200])
+    return data.get("result") or {}
 
 
 def fetch_pending(secret, path, timeout):
@@ -1466,10 +1505,70 @@ def handle_osint_otp(header_secret, raw_body, send_fn=None, now=None):
     return 200, {"ok": True}
 
 
+# ---------- Rishu OSINT encrypted backup (inbound, secret-protected) ----------
+# Website roz (aur admin "Backup now" par) encrypted backup file yahan
+# bhejti hai; hum use @panalrishubot se sirf Roy ke private DM mein
+# document bhej dete hain — kisi channel/group mein kabhi nahi. Caller
+# chat_id/caption nahi chun sakta: destination aur caption yahin fixed
+# hain, filename bhi sakht pattern se bandha hai. File ka content yahan
+# decrypt nahi hota (key sirf website ke env mein hai) aur log nahi hota.
+OSINT_BACKUP_MAX = 10            # ek ghante mein zyada se zyada itne backup
+OSINT_BACKUP_WINDOW = 3600
+OSINT_BACKUP_MAX_BYTES = 15 * 1024 * 1024
+_osint_backup_hits = []          # timestamps, sirf memory mein
+_BACKUP_NAME_RE = re.compile(
+    r"^rishu-osint-backup-\d{8}-\d{4}-IST\.enc\.json$")
+
+
+def handle_osint_backup(header_secret, raw_body, send_fn=None, now=None):
+    """POST /osint/backup ka core. Wapas (http_code, dict)."""
+    global _osint_backup_hits
+    now = time.time() if now is None else now
+    expected = osint_otp_secret()
+    if not expected:
+        return 503, {"ok": False, "error": "backup relay not configured"}
+    if not hmac.compare_digest(str(header_secret or ""), expected):
+        return 401, {"ok": False, "error": "unauthorized"}
+    try:
+        payload = json.loads(raw_body or b"{}")
+        filename = str(payload.get("filename", ""))
+        content = base64.b64decode(str(payload.get("content_b64", "")),
+                                   validate=True)
+    except Exception:
+        return 400, {"ok": False, "error": "bad backup payload"}
+    if not _BACKUP_NAME_RE.match(filename):
+        return 400, {"ok": False, "error": "bad backup filename"}
+    if not content or len(content) > OSINT_BACKUP_MAX_BYTES:
+        return 400, {"ok": False, "error": "backup size not allowed"}
+    with _state_lock:
+        _osint_backup_hits = [t for t in _osint_backup_hits
+                              if now - t < OSINT_BACKUP_WINDOW]
+        if len(_osint_backup_hits) >= OSINT_BACKUP_MAX:
+            return 429, {"ok": False, "error": "too many backups, wait a bit"}
+        _osint_backup_hits.append(now)
+    stamp = filename[len("rishu-osint-backup-"):-len(".enc.json")]
+    caption = ("🔐 Rishu OSINT — Encrypted Database Backup\n"
+               "🌐 Website: https://rishu-osint-production-8a61757e.up.railway.app\n"
+               "🗓️ Date (IST): %s-%s-%s %s:%s\n"
+               "Users, wallet, lookups, settings aur connected APIs ismein "
+               "encrypted hain. Restore: website ke Admin panel → Backup & "
+               "Restore → ye file upload karo." % (
+                   stamp[0:4], stamp[4:6], stamp[6:8], stamp[9:11], stamp[11:13]))
+    try:
+        result = (send_fn or (lambda fn, c, cap: send_document(
+            OTP_BOT, fn, c, cap)))(filename, content, caption)
+    except Exception as err:
+        print("osint backup send failed err=%s" % type(err).__name__, flush=True)
+        return 502, {"ok": False, "error": "telegram send failed"}
+    print("osint backup sent bytes=%d" % len(content), flush=True)
+    return 200, {"ok": True,
+                 "message_id": (result or {}).get("message_id")}
+
+
 class _HealthHandler(BaseHTTPRequestHandler):
     """Render health check / cron-job.org ping ke liye chhota sa jawab.
     Koi secret, state ya customer data kabhi nahi dikhata.
-    Ek hi POST route hai: /osint/admin-otp (upar dekho)."""
+    POST routes: /osint/admin-otp aur /osint/backup (upar dekho)."""
 
     def _reply(self, code, body, ctype="text/plain"):
         self.send_response(code)
@@ -1485,14 +1584,21 @@ class _HealthHandler(BaseHTTPRequestHandler):
             self._reply(404, b"")
 
     def do_POST(self):
-        if self.path.split("?")[0] != "/osint/admin-otp":
+        route = self.path.split("?")[0]
+        if route not in ("/osint/admin-otp", "/osint/backup"):
             return self._reply(404, b"")
+        limit = 4096 if route == "/osint/admin-otp" else 22 * 1024 * 1024
         try:
-            length = min(int(self.headers.get("Content-Length") or 0), 4096)
+            length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
+        if length < 0 or length > limit:
+            return self._reply(413, b'{"ok": false, "error": "too large"}',
+                               "application/json")
         raw = self.rfile.read(length) if length > 0 else b""
-        code, obj = handle_osint_otp(self.headers.get("x-osint-otp-secret"), raw)
+        handler = (handle_osint_otp if route == "/osint/admin-otp"
+                   else handle_osint_backup)
+        code, obj = handler(self.headers.get("x-osint-otp-secret"), raw)
         self._reply(code, json.dumps(obj).encode(), "application/json")
 
     def log_message(self, *args):

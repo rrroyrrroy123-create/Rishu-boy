@@ -52,7 +52,11 @@ standalone banaya gaya hai. Kaam bilkul wahi hai:
    secret; website par wahi value `OTP_RELAY_SECRET` naam se. Set ho to
    `POST /osint/admin-otp` sirf 6-digit OTP lekar @panalrishubot se Roy ke
    private DM mein "🔎 Rishu OSINT — Admin Login OTP: …" bhejta hai — kisi
-   channel mein kabhi nahi. Set na ho to ye route band rehta hai.)
+   channel mein kabhi nahi. Set na ho to ye route band rehta hai.
+   Wahi secret `POST /osint/backup` par bhi chalta hai: website encrypted
+   backup file bhejti hai, relay use @panalrishubot se sirf Roy ke private
+   DM mein document bhejta hai — caption fixed hai (website URL + date),
+   caller chat_id/caption nahi chun sakta, filename pattern bandha hai.)
 3. Deploy karo. Log mein `ott relay started` aana chahiye.
 4. **Sleep rokne ke liye:** cron-job.org par is service ke URL
    (`https://<service>.onrender.com/healthz`) par har 5 minute ka ping lagao,
