@@ -12,9 +12,9 @@ Wallet: welcome bonus on signup, per-lookup price set by admin, automatic
 refund when a lookup fails or finds no result, full lookup history.
 UPI top-up is manual / admin-approved (no payment gateway yet).
 """
-import hashlib, hmac, html, ipaddress, json, os, re, secrets, socket, ssl, threading, time
+import base64, gzip, hashlib, hmac, html, ipaddress, json, os, re, secrets, socket, ssl, struct, threading, time
 import urllib.request, urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 
@@ -35,6 +35,14 @@ OTP_MAX_TRIES = 3      # itni galat try par challenge khatam
 _admin_challenges = {}  # cid -> {hash, exp, tries} (sirf memory mein)
 _admin_login_hits = {}  # ip -> [timestamps] password/OTP rate limit ke liye
 SECRET = os.environ.get("SECRET_KEY", "rishu-osint-change-me")
+# Encrypted daily backup: key sirf Railway env mein (BACKUP_KEY), code/chat
+# mein kabhi nahi. File ott-relay ke through @panalrishubot se Roy ke
+# private DM mein jati hai (channel/group mein kabhi nahi). Key set na ho
+# to backup band rehta hai, website normal chalti hai.
+BACKUP_KEY = os.environ.get("BACKUP_KEY", "").strip()
+SITE_URL = (os.environ.get("SITE_URL") or
+            "https://rishu-osint-production-8a61757e.up.railway.app").strip().rstrip("/")
+BACKUP_HOUR_IST = 3  # roz subah 3 baje IST (service late uthe to catch-up)
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 LOCK = threading.Lock()
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -91,7 +99,7 @@ BUILTIN_TOOLS = [
 ]
 
 SEED = {
-    "users": [], "apis": [], "tool_off": [], "lookups": 0,
+    "users": [], "apis": [], "tool_off": [], "lookups": 0, "backup_meta": {},
     "tool_prices": {}, "transactions": [], "history": [], "topup_requests": [],
     "settings": {"site_name": "Rishu OSINT",
                  "tagline": "Public information lookups, one simple wallet.",
@@ -192,8 +200,8 @@ def hash_pw(pw, salt=None):
 def sign(val):
     return hmac.new(SECRET.encode(), val.encode(), hashlib.sha256).hexdigest()[:32]
 
-def make_cookie(user, role):
-    exp = str(int(time.time()) + 7 * 86400)
+def make_cookie(user, role, days=7):
+    exp = str(int(time.time()) + days * 86400)
     base = f"{role}:{quote(user)}:{exp}"
     return base + ":" + sign(base)
 
@@ -264,6 +272,147 @@ def _new_admin_challenge():
         _admin_challenges.pop(cid, None)
         return None
     return cid
+
+
+# ---------------- encrypted backup (Telegram DM) ----------------
+IST = timezone(timedelta(hours=5, minutes=30))
+_backup_last_attempt = 0.0
+
+def _chacha20(key, nonce, data):
+    """ChaCha20 stream cipher (RFC 8439), stdlib only. key 32B, nonce 12B."""
+    def rot(v, c):
+        return ((v << c) | (v >> (32 - c))) & 0xFFFFFFFF
+    def qr(x, a, b, c, d):
+        x[a] = (x[a] + x[b]) & 0xFFFFFFFF; x[d] = rot(x[d] ^ x[a], 16)
+        x[c] = (x[c] + x[d]) & 0xFFFFFFFF; x[b] = rot(x[b] ^ x[c], 12)
+        x[a] = (x[a] + x[b]) & 0xFFFFFFFF; x[d] = rot(x[d] ^ x[a], 8)
+        x[c] = (x[c] + x[d]) & 0xFFFFFFFF; x[b] = rot(x[b] ^ x[c], 7)
+    consts = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+    kw = list(struct.unpack("<8I", key))
+    nw = list(struct.unpack("<3I", nonce))
+    out = bytearray()
+    for counter in range((len(data) + 63) // 64):
+        state = consts + kw + [counter] + nw
+        x = state[:]
+        for _ in range(10):
+            qr(x, 0, 4, 8, 12); qr(x, 1, 5, 9, 13)
+            qr(x, 2, 6, 10, 14); qr(x, 3, 7, 11, 15)
+            qr(x, 0, 5, 10, 15); qr(x, 1, 6, 11, 12)
+            qr(x, 2, 7, 8, 13); qr(x, 3, 4, 9, 14)
+        block = struct.pack("<16I", *[((x[i] + state[i]) & 0xFFFFFFFF)
+                                      for i in range(16)])
+        chunk = data[counter * 64:(counter + 1) * 64]
+        out += bytes(a ^ b for a, b in zip(chunk, block))
+    return bytes(out)
+
+def _backup_keys():
+    return (hashlib.sha256(b"rishu-osint-backup-enc:" + BACKUP_KEY.encode()).digest(),
+            hashlib.sha256(b"rishu-osint-backup-mac:" + BACKUP_KEY.encode()).digest())
+
+def encrypt_backup(payload):
+    """payload dict -> encrypted envelope bytes (pehchan ke liye website
+    URL + date bahar saaf, asal data andar encrypted; API keys bhi sirf
+    encrypted hisse mein hain, plain kabhi nahi)."""
+    enc_key, mac_key = _backup_keys()
+    nonce = secrets.token_bytes(12)
+    plain = gzip.compress(json.dumps(payload).encode())
+    cipher = _chacha20(enc_key, nonce, plain)
+    mac = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+    envelope = {"app": "Rishu OSINT", "website": SITE_URL,
+                "created_ist": payload.get("created_ist", ""),
+                "alg": "chacha20+hmac-sha256 (key: BACKUP_KEY env)",
+                "nonce": base64.b64encode(nonce).decode(),
+                "mac": base64.b64encode(mac).decode(),
+                "data": base64.b64encode(cipher).decode()}
+    return json.dumps(envelope, indent=1).encode()
+
+def decrypt_backup(raw):
+    """Envelope bytes -> payload dict. Galat key/file par ValueError."""
+    if not BACKUP_KEY:
+        raise ValueError("BACKUP_KEY env set nahi hai.")
+    try:
+        env = json.loads(raw.decode())
+        nonce = base64.b64decode(env["nonce"], validate=True)
+        mac = base64.b64decode(env["mac"], validate=True)
+        cipher = base64.b64decode(env["data"], validate=True)
+    except Exception:
+        raise ValueError("Ye sahi Rishu OSINT backup file nahi lagti.")
+    enc_key, mac_key = _backup_keys()
+    expected = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
+    if len(nonce) != 12 or not hmac.compare_digest(mac, expected):
+        raise ValueError("Backup verify nahi hua (galat key ya file badli hui hai).")
+    try:
+        return json.loads(gzip.decompress(_chacha20(enc_key, nonce, cipher)))
+    except Exception:
+        raise ValueError("Backup khul nahi paya.")
+
+def send_backup(reason):
+    """Poora data (users, wallet, lookups/history, settings, connected
+    APIs) encrypted karke relay ko do; relay @panalrishubot se sirf Roy
+    ke private DM mein file bhejta hai. Wapas (ok, message)."""
+    if not BACKUP_KEY:
+        return False, "Backup band hai: BACKUP_KEY env set nahi hai."
+    if not OTP_RELAY_SECRET:
+        return False, "Backup band hai: OTP_RELAY_SECRET env set nahi hai."
+    ist_now = datetime.now(IST)
+    with LOCK:
+        d = json.loads(json.dumps(load()))
+    payload = {"app": "Rishu OSINT", "website": SITE_URL,
+               "created_ist": ist_now.strftime("%Y-%m-%d %H:%M IST"),
+               "reason": reason,
+               "counts": {"users": len(d.get("users", [])),
+                          "apis": len(d.get("apis", [])),
+                          "history": len(d.get("history", [])),
+                          "transactions": len(d.get("transactions", []))},
+               "data": d}
+    filename = "rishu-osint-backup-%s-IST.enc.json" % ist_now.strftime("%Y%m%d-%H%M")
+    content = encrypt_backup(payload)
+    req = urllib.request.Request(
+        OTP_RELAY_URL + "/osint/backup",
+        data=json.dumps({"filename": filename,
+                         "content_b64": base64.b64encode(content).decode()}).encode(),
+        headers={"Content-Type": "application/json",
+                 "x-osint-otp-secret": OTP_RELAY_SECRET},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=150) as r:
+            result = json.loads(r.read().decode())
+    except Exception as e:
+        print("backup send failed:", type(e).__name__, flush=True)
+        return False, "Backup Telegram par bhej nahi paya. Thodi der baad try karo."
+    if result.get("ok") is not True:
+        return False, "Backup Telegram par bhej nahi paya. Thodi der baad try karo."
+    with LOCK:
+        d = load()
+        d["backup_meta"] = {"last_backup_ist": payload["created_ist"],
+                            "last_backup_date": ist_now.strftime("%Y-%m-%d"),
+                            "last_reason": reason,
+                            "message_id": result.get("message_id")}
+        save(d)
+    print("backup sent reason=%s bytes=%d" % (reason, len(content)), flush=True)
+    return True, ("Encrypted backup Telegram par bhej diya (%s). "
+                  "File: %s" % (payload["created_ist"], filename))
+
+def _backup_scheduler():
+    """Roz subah 3 baje IST ke baad ek backup. Service us time band ho ya
+    redeploy ho to uthte hi catch-up backup bhejta hai (din mein ek hi
+    auto backup; fail ho to 30 minute baad dobara try)."""
+    global _backup_last_attempt
+    while True:
+        try:
+            if BACKUP_KEY and OTP_RELAY_SECRET:
+                ist_now = datetime.now(IST)
+                if ist_now.hour >= BACKUP_HOUR_IST:
+                    with LOCK:
+                        meta = load().get("backup_meta") or {}
+                    if (meta.get("last_backup_date") != ist_now.strftime("%Y-%m-%d")
+                            and time.time() - _backup_last_attempt >= 1800):
+                        _backup_last_attempt = time.time()
+                        ok, _msg = send_backup("daily")
+                        print("daily backup ok=%s" % ok, flush=True)
+        except Exception as e:
+            print("backup scheduler error:", type(e).__name__, flush=True)
+        time.sleep(60)
 
 def fetch_json(url, headers=None, timeout=12):
     req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0",
@@ -891,6 +1040,15 @@ class H(BaseHTTPRequestHandler):
                 return {}
         return {k: v[0] for k, v in parse_qs(raw).items()}
 
+    def user_session_cookie(self, uid, remember):
+        """Remember me: 90 din ki secure cookie, dobara aane par automatic
+        login. Bina remember ke 1 din. Logout par cookie khatm ho jati hai."""
+        days = 90 if remember else 1
+        secure = "; Secure" if self.headers.get(
+            "X-Forwarded-Proto", "").split(",")[0].strip() == "https" else ""
+        return (f"user_session={make_cookie(uid, 'user', days)}; Path=/; "
+                f"HttpOnly; SameSite=Lax; Max-Age={days * 86400}{secure}")
+
     def user(self):
         return parse_cookie(self.headers.get("Cookie", ""), "user")
 
@@ -934,7 +1092,9 @@ class H(BaseHTTPRequestHandler):
         if path == "/healthz":
             return self.send_json({"ok": True, "site": d["settings"]["site_name"],
                                    "tools": len(all_tools(d)), "users": len(d["users"]),
-                                   "admin_otp": bool(OTP_RELAY_SECRET)})
+                                   "admin_otp": bool(OTP_RELAY_SECRET),
+                                   "backup_configured": bool(BACKUP_KEY and OTP_RELAY_SECRET),
+                                   "last_backup_ist": (d.get("backup_meta") or {}).get("last_backup_ist")})
         if path == "/":
             body, hero = home_body(d, user)
             return self.send_html(page("Home", body, d, user, hero))
@@ -973,6 +1133,9 @@ document.querySelectorAll('.tool-card').forEach(c=>c.style.display=c.dataset.nam
 {'<label>Your name<input name="name" required></label>' if signup else ''}
 <label>Email or mobile<input name="id" required></label>
 <label>Password<input type="password" name="password" required minlength="6"></label>
+<label style="display:flex;gap:8px;align-items:center;font-weight:400">
+<input type="checkbox" name="remember" value="1" checked style="width:auto;margin:0">
+Remember me — agli baar automatic login (90 din)</label>
 <button class="btn" style="width:100%">{'Sign up & get ' + bonus + ' bonus' if signup else 'Sign In'}</button></form>
 <p class="small">{'Already have an account? <a href="/login">Sign In</a>' if signup else 'New here? <a href="/signup">Create account & get ' + bonus + ' bonus</a>'}</p></div>"""
             return self.send_html(page("Sign Up" if signup else "Sign In", body, d, user))
@@ -1190,10 +1353,87 @@ The key is stored on the server only, masked here, and never shown to users.</p>
 <label>Support<input name="support" value="{esc(s['support'])}"></label>
 <label>Telegram link<input name="telegram" value="{esc(s.get('telegram',''))}"></label>
 <label>Instagram link<input name="instagram" value="{esc(s.get('instagram',''))}"></label></div>
-<button class="btn">Save settings</button></form>"""
+<button class="btn">Save settings</button></form>
+<h2>🔐 Backup &amp; Restore</h2>
+<div class="card">
+<p class="small">Roz subah <b>3:00 AM IST</b> poora data (users, wallet, lookups,
+settings, connected APIs) <b>encrypted</b> file bankar tumhare Telegram
+(@panalrishubot) ke private DM mein jata hai — kisi channel/group mein nahi.
+File par website URL aur date saaf likha hota hai taaki pehchan ho.</p>
+<p class="small">Last backup: <b>{esc((d.get('backup_meta') or {}).get('last_backup_ist') or 'abhi tak nahi')}</b>
+· Backup system: <b>{'ON' if BACKUP_KEY and OTP_RELAY_SECRET else 'OFF (env missing)'}</b></p>
+<form method="post" action="/admin/backup-now">
+<button class="btn">📤 Backup now (Telegram DM mein bhejo)</button></form>
+<h3>Restore</h3>
+<p class="small">Telegram se backup file download karke yahan upload karo aur
+box mein <b>RESTORE</b> likho. Restore se pehle current data ka ek backup
+bhi Telegram DM mein bhej diya jayega. Dhyan do: restore purana data
+wapas la dega, uske baad ke naye users/wallet changes hat jayenge.</p>
+<form method="post" action="/admin/backup-restore" enctype="multipart/form-data">
+<label>Backup file (.enc.json)<input type="file" name="backup_file" required></label>
+<label>Pakka karne ke liye RESTORE likho<input name="confirm" required placeholder="RESTORE"></label>
+<button class="btn btn2">Restore backup</button></form>
+</div>"""
+
+
+    def _handle_restore(self):
+        """Admin-only restore: encrypted backup file upload -> verify +
+        decrypt (BACKUP_KEY env) -> data replace. Pehle current data ka
+        backup Telegram DM mein jata hai taaki galti ho to wapas aa sake."""
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 20 * 1024 * 1024:
+            return self.redirect("/admin?msg=" + quote("Backup file size sahi nahi hai."))
+        raw = self.rfile.read(length)
+        ctype = self.headers.get("Content-Type", "")
+        boundary = ctype.split("boundary=", 1)[-1].strip().strip('"')
+        fields = {}
+        if boundary:
+            for part in raw.split(("--" + boundary).encode()):
+                head, sep, body = part.partition(b"\r\n\r\n")
+                if not sep:
+                    continue
+                m = re.search(rb'name="([^"]+)"', head)
+                if m:
+                    fields[m.group(1).decode()] = body.rstrip(b"\r\n-")
+        if fields.get("confirm", b"").decode(errors="ignore").strip() != "RESTORE":
+            return self.redirect("/admin?msg=" + quote(
+                "Restore nahi hua: pakka karne ke liye RESTORE likhna tha."))
+        try:
+            payload = decrypt_backup(fields.get("backup_file", b""))
+            new_data = payload["data"]
+            if not (isinstance(new_data, dict)
+                    and isinstance(new_data.get("users"), list)
+                    and isinstance(new_data.get("settings"), dict)):
+                raise ValueError("Backup ke andar data sahi nahi hai.")
+        except Exception as e:
+            return self.redirect("/admin?msg=" + quote(
+                "Restore nahi hua: %s" % (str(e) or "file galat hai.")))
+        ok, _pre = send_backup("pre-restore")
+        with LOCK:
+            normalize(new_data)
+            new_data["backup_meta"] = {
+                "last_restore_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
+                "restored_from": payload.get("created_ist", "")}
+            save(new_data)
+        note = "" if ok else " (Dhyan: pre-restore backup bhej nahi paya.)"
+        return self.redirect("/admin?msg=" + quote(
+            "Restore ho gaya. Backup date: %s. Users: %d.%s" % (
+                payload.get("created_ist", "?"),
+                len(new_data.get("users", [])), note)))
 
     def handle_post(self):
         path = urlparse(self.path).path
+        if path in ("/admin/backup-now", "/admin/backup-restore"):
+            if not self.admin():
+                return self.redirect("/admin")
+            if path == "/admin/backup-now":
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+                _ok, msg = send_backup("manual")
+                return self.redirect("/admin?msg=" + quote(msg))
+            return self._handle_restore()
         f = self.form()
         if path == "/api/run":
             user = self.user()
@@ -1286,7 +1526,7 @@ The key is stored on the server only, masked here, and never shown to users.</p>
                                           "type": "bonus", "note": "Welcome bonus", "time": now_iso()})
                 save(d)
             return self.redirect("/wallet?msg=" + quote(f"Welcome! {fmt_money(bonus)} bonus added to your wallet."),
-                                 f"user_session={make_cookie(uid, 'user')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+                                 self.user_session_cookie(uid, f.get("remember") == "1"))
         if path == "/login":
             uid = str(f.get("id", "")).strip().lower()
             pw = str(f.get("password", ""))
@@ -1296,7 +1536,7 @@ The key is stored on the server only, masked here, and never shown to users.</p>
             if not me or not hmac.compare_digest(hash_pw(pw, me["salt"])[1], me["hash"]):
                 return self.redirect("/login?err=" + quote("Wrong ID or password."))
             return self.redirect("/services",
-                                 f"user_session={make_cookie(uid, 'user')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+                                 self.user_session_cookie(uid, f.get("remember") == "1"))
         if path == "/wallet/topup":
             user = self.user()
             if not user:
@@ -1443,4 +1683,5 @@ The key is stored on the server only, masked here, and never shown to users.</p>
 
 if __name__ == "__main__":
     print(f"Rishu OSINT running on port {PORT}", flush=True)
+    threading.Thread(target=_backup_scheduler, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
