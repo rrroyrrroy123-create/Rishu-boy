@@ -234,9 +234,17 @@ def hash_pw(pw, salt=None):
 def sign(val):
     return hmac.new(SECRET.encode(), val.encode(), hashlib.sha256).hexdigest()[:32]
 
+def _admin_fp():
+    # Admin session password se bandha hai: ADMIN_PASSWORD badalte hi
+    # purane saare admin session cookie bekaar ho jate hain (SECRET_KEY
+    # badalne ki zaroorat nahi, isliye panel ki encrypted keys safe rehti hain)
+    return hashlib.sha256(("admin-pw:" + ADMIN_PASSWORD).encode()).hexdigest()[:16]
+
 def make_cookie(user, role, days=7):
     exp = str(int(time.time()) + days * 86400)
     base = f"{role}:{quote(user)}:{exp}"
+    if role == "admin":
+        base += ":" + _admin_fp()
     return base + ":" + sign(base)
 
 def parse_cookie(raw, role):
@@ -248,8 +256,10 @@ def parse_cookie(raw, role):
             val = part.split("=", 1)[1]
             bits = val.rsplit(":", 1)
             if len(bits) == 2 and hmac.compare_digest(bits[1], sign(bits[0])):
-                parts = bits[0].split(":", 2)
-                if len(parts) == 3 and parts[0] == role:
+                parts = bits[0].split(":")
+                if parts[0] == role and len(parts) == (4 if role == "admin" else 3):
+                    if role == "admin" and not hmac.compare_digest(parts[3], _admin_fp()):
+                        return None
                     try:
                         if int(parts[2]) > time.time():
                             return unquote(parts[1])
@@ -2031,6 +2041,16 @@ document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter
 <button class="btn" style="width:100%">Login</button></form></div>"""
                 return self.send_html(page("Admin", body, d, None))
             return self.send_html(page("Admin panel", self.admin_body(d, q), d, None))
+        if path == "/admin/wallet-history":
+            if not self.admin():
+                return self.send_json({"ok": False, "error": "admin login required"}, 401)
+            uid = q.get("user", "")
+            target = find_user(d, uid) if uid else None
+            return self.send_json({"ok": True,
+                "user": ({"name": target.get("name"), "id": target.get("id"),
+                          "wallet_paise": target.get("wallet_paise")} if target else None),
+                "transactions": [t for t in d["transactions"] if t.get("user") == (target["id"] if target else uid)],
+                "topup_requests": [r for r in d["topup_requests"] if r.get("user") == (target["id"] if target else uid)]})
         if path == "/admin/otp":
             cid = q.get("cid", "")
             ch = _admin_challenges.get(cid)
