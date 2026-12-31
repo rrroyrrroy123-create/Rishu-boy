@@ -285,9 +285,9 @@ function saveDB() {
 // Render free par db.json ephemeral hai: redeploy par seed par reset ho
 // jata hai (settings ki Brevo key, orders, customers sab ud sakte hain).
 // Isliye har badlav ke baad poora db AES-256-GCM encrypted karke relay ko
-// bheja jata hai; relay use Roy ke order-bot DM mein PIN kar deta hai
-// (admin-bot DM mein OSINT backup pin hai, dono takrayein nahi isliye
-// alag DM). Boot par db seed/khali mile to pinned backup relay se wapas
+// bheja jata hai; relay use Roy ke private storage channel mein PIN
+// karke index update karta hai (purana DM pin fallback hai). Boot par
+// db seed/khali mile to pinned backup relay se wapas
 // lekar auto-restore ho jata hai — Roy ko kuch manual nahi karna.
 // Encryption key SESSION_SECRET se banti hai (env mein rehta hai,
 // redeploy par nahi udta); relay sirf encrypted file rakhta hai,
@@ -414,7 +414,7 @@ async function sendStoreBackup() {
     backupState.lastBackupAt = new Date().toISOString();
     backupState.lastBackupOk = true;
     backupState.lastError = '';
-    console.log(`Store backup pinned: orders=${dbCounts().orders} customers=${dbCounts().customers} promos=${dbCounts().promos}`);
+    console.log(`Store backup pinned (${body.destination || 'dm'}): orders=${dbCounts().orders} customers=${dbCounts().customers} promos=${dbCounts().promos}`);
     return true;
   } catch (err) {
     backupState.lastBackupOk = false;
@@ -2872,7 +2872,7 @@ server.listen(PORT, () => {
     if (backupState.armed) scheduleStoreBackup(0);
   }, 6 * 60 * 60 * 1000);
   if (periodic.unref) periodic.unref();
-  console.log(`Store backup: ${STORE_BACKUP_ENABLED ? 'ON (encrypted, relay se order-bot DM mein pin, boot par auto-restore)' : 'OFF (ADMIN_OTP_RELAY_SECRET/relay URL set karo)'}`);
+  console.log(`Store backup: ${STORE_BACKUP_ENABLED ? 'ON (encrypted, relay se private storage channel mein pin, DM fallback, boot par auto-restore)' : 'OFF (ADMIN_OTP_RELAY_SECRET/relay URL set karo)'}`);
   console.log(`OTT MARKET store chal raha hai: http://localhost:${PORT}`);
   console.log(`Telegram payment: ${PAYMENT_ENABLED ? 'ON (@' + TELEGRAM_BOT_USERNAME + ')' : 'OFF (env vars set karne par on hoga)'}`);
   console.log(`Admin login OTP: ${OTP_DIRECT ? 'ON (direct mode, server Telegram par OTP bhejega)' : OTP_RELAY ? 'ON (relay mode, poller pending OTP lekar bhejega)' : 'OFF (sirf password chalega)'}`);
