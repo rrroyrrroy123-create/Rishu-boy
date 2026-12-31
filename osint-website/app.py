@@ -21,6 +21,19 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 PORT = int(os.environ.get("PORT", "10000"))
 ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+# Admin login ka dusra step: Telegram OTP. OTP khud yahan banta hai, bhejna
+# ott-relay service karti hai (@panalrishubot se Roy ke private DM mein —
+# kisi channel mein kabhi nahi). Dono taraf ek hi secret: yahan
+# OTP_RELAY_SECRET, relay par OSINT_OTP_RELAY_SECRET.
+# Secret set na ho to OTP step band rehta hai aur purana password-only
+# login chalta hai, taaki setup adhoora ho to admin lock na ho jaye.
+OTP_RELAY_SECRET = os.environ.get("OTP_RELAY_SECRET", "").strip()
+OTP_RELAY_URL = (os.environ.get("OTP_RELAY_URL") or
+                 "https://ott-relay.onrender.com").strip().rstrip("/")
+OTP_TTL = 300          # 5 minute
+OTP_MAX_TRIES = 3      # itni galat try par challenge khatam
+_admin_challenges = {}  # cid -> {hash, exp, tries} (sirf memory mein)
+_admin_login_hits = {}  # ip -> [timestamps] password/OTP rate limit ke liye
 SECRET = os.environ.get("SECRET_KEY", "rishu-osint-change-me")
 DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data.json")
 LOCK = threading.Lock()
@@ -200,6 +213,57 @@ def parse_cookie(raw, role):
 
 def esc(s):
     return html.escape(str(s if s is not None else ""))
+
+# ---------------- admin Telegram OTP ----------------
+def _otp_hash(cid, otp):
+    return hmac.new(SECRET.encode(), f"{cid}:{otp}".encode(),
+                    hashlib.sha256).hexdigest()
+
+def _admin_rate_ok(ip, limit=10, window=600):
+    """Ek IP se 10 minute mein `limit` se zyada admin login try nahi."""
+    now = time.time()
+    hits = [t for t in _admin_login_hits.get(ip, []) if now - t < window]
+    if len(hits) >= limit:
+        _admin_login_hits[ip] = hits
+        return False
+    hits.append(now)
+    _admin_login_hits[ip] = hits
+    if len(_admin_login_hits) > 1000:  # memory bounded rakho
+        for k in [k for k, v in _admin_login_hits.items()
+                  if not v or now - v[-1] >= window]:
+            _admin_login_hits.pop(k, None)
+    return True
+
+def _send_admin_otp(otp):
+    """Relay ko OTP do; wo @panalrishubot se Roy ke DM mein bhejega.
+    Relay Render free par so sakta hai, isliye lamba timeout. OTP/secret
+    kabhi log nahi hota. True = bhej diya."""
+    req = urllib.request.Request(
+        OTP_RELAY_URL + "/osint/admin-otp",
+        data=json.dumps({"otp": otp}).encode(),
+        headers={"Content-Type": "application/json",
+                 "x-osint-otp-secret": OTP_RELAY_SECRET},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=65) as r:
+            return json.loads(r.read().decode()).get("ok") is True
+    except Exception as e:
+        print("admin otp relay failed:", type(e).__name__, flush=True)
+        return False
+
+def _new_admin_challenge():
+    """OTP banao, hash rakho, relay se bhejo. Bhej paya to cid, warna None."""
+    now = time.time()
+    for cid in [c for c, v in _admin_challenges.items() if v["exp"] < now]:
+        _admin_challenges.pop(cid, None)
+    otp = f"{secrets.randbelow(1000000):06d}"
+    cid = secrets.token_urlsafe(24)
+    _admin_challenges[cid] = {"hash": _otp_hash(cid, otp),
+                              "exp": now + OTP_TTL, "tries": 0}
+    if not _send_admin_otp(otp):
+        _admin_challenges.pop(cid, None)
+        return None
+    return cid
 
 def fetch_json(url, headers=None, timeout=12):
     req = urllib.request.Request(url, headers={"User-Agent": "RishuOSINT/1.0",
@@ -831,6 +895,11 @@ class H(BaseHTTPRequestHandler):
     def admin(self):
         return parse_cookie(self.headers.get("Cookie", ""), "admin")
 
+    def client_ip(self):
+        # Railway proxy ke peeche asal IP X-Forwarded-For mein aata hai
+        fwd = self.headers.get("X-Forwarded-For", "")
+        return fwd.split(",")[0].strip() or self.client_address[0]
+
     def do_GET(self):
         try:
             self.handle_get()
@@ -862,7 +931,8 @@ class H(BaseHTTPRequestHandler):
             user = None
         if path == "/healthz":
             return self.send_json({"ok": True, "site": d["settings"]["site_name"],
-                                   "tools": len(all_tools(d)), "users": len(d["users"])})
+                                   "tools": len(all_tools(d)), "users": len(d["users"]),
+                                   "admin_otp": bool(OTP_RELAY_SECRET)})
         if path == "/":
             body, hero = home_body(d, user)
             return self.send_html(page("Home", body, d, user, hero))
@@ -1003,13 +1073,34 @@ document.getElementById('val').addEventListener('keydown',e=>{{if(e.key==='Enter
             return self.send_html(page(title, body, d, user))
         if path == "/admin":
             if not self.admin():
+                otp_note = ('<p class="small">Password sahi hone par Telegram par '
+                            '6-digit OTP aayega. OTP dalne ke baad hi login hoga.</p>'
+                            if OTP_RELAY_SECRET else "")
                 body = f"""<div class="box"><h2>Admin login</h2>
 {f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
 <form method="post" action="/admin/login"><label>Admin ID<input name="id" required></label>
 <label>Password<input type="password" name="password" required></label>
-<button class="btn" style="width:100%">Login</button></form></div>"""
+<button class="btn" style="width:100%">Login</button></form>{otp_note}</div>"""
                 return self.send_html(page("Admin", body, d, None))
             return self.send_html(page("Admin panel", self.admin_body(d, q), d, None))
+        if path == "/admin/otp":
+            cid = q.get("cid", "")
+            ch = _admin_challenges.get(cid)
+            if not ch or ch["exp"] < time.time():
+                _admin_challenges.pop(cid, None)
+                return self.redirect("/admin?err=" + quote(
+                    "OTP expire ho gaya. Dobara login karo."))
+            body = f"""<div class="box"><h2>Telegram OTP dalo</h2>
+{f'<p class="err">{esc(q["err"])}</p>' if q.get("err") else ''}
+<p class="small">6-digit OTP tumhare Telegram par bheja gaya hai.
+Ye 5 minute mein expire ho jayega.</p>
+<form method="post" action="/admin/login/otp">
+<input type="hidden" name="cid" value="{esc(cid)}">
+<label>OTP<input name="otp" inputmode="numeric" autocomplete="one-time-code"
+pattern="[0-9]{{6}}" maxlength="6" required autofocus></label>
+<button class="btn" style="width:100%">Verify &amp; Login</button></form>
+<p class="small">OTP nahi aaya? <a href="/admin">Dobara login karke naya OTP mangao.</a></p></div>"""
+            return self.send_html(page("Admin OTP", body, d, None))
         if path == "/admin/logout":
             return self.redirect("/admin", "admin_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
         return self.send_html(page("Not found", "<h1>Page not found</h1><p><a href='/'>Go home</a></p>", d, user), 404)
@@ -1224,11 +1315,44 @@ The key is stored on the server only, masked here, and never shown to users.</p>
             return self.redirect("/wallet?msg=" + quote(
                 f"Top-up request of {fmt_money(amount)} submitted. Admin will verify your UPI payment and credit your wallet."))
         if path == "/admin/login":
-            if ADMIN_PASSWORD and str(f.get("id", "")) == ADMIN_USER and \
-                    hmac.compare_digest(str(f.get("password", "")), ADMIN_PASSWORD):
+            if not _admin_rate_ok(self.client_ip()):
+                return self.redirect("/admin?err=" + quote(
+                    "Bahut zyada login try ho gaye. 10 minute ruk kar try karo."))
+            if not (ADMIN_PASSWORD and
+                    hmac.compare_digest(str(f.get("id", "")), ADMIN_USER) and
+                    hmac.compare_digest(str(f.get("password", "")), ADMIN_PASSWORD)):
+                # Galat password par OTP bilkul nahi jata
+                return self.redirect("/admin?err=" + quote("Wrong admin ID or password."))
+            if not OTP_RELAY_SECRET:
+                # OTP setup abhi nahi hua: purana password-only login,
+                # taaki admin lock na ho. Secret set hote hi OTP lazmi hai.
+                print("admin login: OTP not configured, password-only", flush=True)
                 return self.redirect("/admin",
                                      f"admin_session={make_cookie(ADMIN_USER, 'admin')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
-            return self.redirect("/admin?err=" + quote("Wrong admin ID or password."))
+            cid = _new_admin_challenge()
+            if not cid:
+                return self.redirect("/admin?err=" + quote(
+                    "OTP Telegram par bhej nahi paya. Ek minute baad dobara login try karo."))
+            return self.redirect("/admin/otp?cid=" + quote(cid))
+        if path == "/admin/login/otp":
+            cid = str(f.get("cid", ""))
+            ch = _admin_challenges.get(cid)
+            if not ch or ch["exp"] < time.time():
+                _admin_challenges.pop(cid, None)
+                return self.redirect("/admin?err=" + quote(
+                    "OTP expire ho gaya. Dobara login karo."))
+            otp = re.sub(r"\s", "", str(f.get("otp", "")))
+            if hmac.compare_digest(_otp_hash(cid, otp), ch["hash"]):
+                _admin_challenges.pop(cid, None)
+                return self.redirect("/admin",
+                                     f"admin_session={make_cookie(ADMIN_USER, 'admin')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+            ch["tries"] += 1
+            if ch["tries"] >= OTP_MAX_TRIES:
+                _admin_challenges.pop(cid, None)
+                return self.redirect("/admin?err=" + quote(
+                    "3 baar galat OTP. Dobara login karke naya OTP mangao."))
+            return self.redirect("/admin/otp?cid=" + quote(cid) + "&err=" +
+                                 quote("Galat OTP. Dobara dalo."))
         if path.startswith("/admin/"):
             if not self.admin():
                 return self.redirect("/admin")

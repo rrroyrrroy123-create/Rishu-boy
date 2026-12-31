@@ -36,7 +36,16 @@ validator, email domain/MX check. No personal-data tools.
 
 ## Admin (`/admin`)
 
-Separate login (env `ADMIN_USER` / `ADMIN_PASSWORD`): pending top-up
+Separate login (env `ADMIN_USER` / `ADMIN_PASSWORD`) + Telegram OTP second
+step: password sahi hone par 6-digit OTP (5 minute valid, 3 galat try par
+khatam) ott-relay service ke through @panalrishubot se Roy ke private DM
+mein jata hai ("🔎 Rishu OSINT — Admin Login OTP: …"), kisi channel mein
+nahi. Iske liye yahan env `OTP_RELAY_SECRET` (relay par wahi value
+`OSINT_OTP_RELAY_SECRET` naam se) set hona chahiye; optional
+`OTP_RELAY_URL` (default `https://ott-relay.onrender.com`). Secret set na
+ho to purana password-only login chalta hai taaki admin lock na ho.
+Galat password par OTP nahi jata; login try rate-limited hain.
+Panel mein: pending top-up
 approvals, users + wallet adjust, tool price and on/off, recent lookups,
 site settings (name, tagline, welcome bonus, UPI ID, support, Telegram,
 Instagram), and **Connect an API** — add an API URL with `{input}`, a price
