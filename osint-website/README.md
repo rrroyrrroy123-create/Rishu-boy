@@ -93,3 +93,8 @@ The site reads a single `DATABASE_URL` env var and works with any Postgres:
 - **Remember me**: login/signup par checkbox (default on) — 90 din ki
   HttpOnly secure cookie, dobara aane par automatic login. Bina remember
   ke 1 din. Logout par cookie khatm. Admin session hamesha 7 din + OTP.
+- **Auto-restore**: latest achha backup Roy ke Telegram DM mein pin rehta
+  hai (Railway ke bahar). Database khali/naya mile (koi user/API nahi) to
+  website khud relay se secret ke saath pinned encrypted backup lekar
+  restore kar leti hai — kisi ko kuch nahi karna. Khali DB ka auto backup
+  kabhi nahi jata, taaki achha pinned backup dab na jaye.

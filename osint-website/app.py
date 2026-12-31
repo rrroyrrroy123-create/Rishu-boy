@@ -320,6 +320,7 @@ def encrypt_backup(payload):
     mac = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()
     envelope = {"app": "Rishu OSINT", "website": SITE_URL,
                 "created_ist": payload.get("created_ist", ""),
+                "counts": payload.get("counts", {}),
                 "alg": "chacha20+hmac-sha256 (key: BACKUP_KEY env)",
                 "nonce": base64.b64encode(nonce).decode(),
                 "mac": base64.b64encode(mac).decode(),
@@ -369,7 +370,7 @@ def send_backup(reason):
     content = encrypt_backup(payload)
     req = urllib.request.Request(
         OTP_RELAY_URL + "/osint/backup",
-        data=json.dumps({"filename": filename,
+        data=json.dumps({"filename": filename, "counts": payload["counts"],
                          "content_b64": base64.b64encode(content).decode()}).encode(),
         headers={"Content-Type": "application/json",
                  "x-osint-otp-secret": OTP_RELAY_SECRET},
@@ -393,6 +394,57 @@ def send_backup(reason):
     return True, ("Encrypted backup Telegram par bhej diya (%s). "
                   "File: %s" % (payload["created_ist"], filename))
 
+
+def _is_empty_db(d):
+    return (not d.get("users") and not d.get("apis")
+            and not d.get("lookups"))
+
+_auto_restore_last_attempt = 0.0
+
+def auto_restore_if_empty():
+    """Database khali/naya ho (koi user/API nahi) to latest pinned
+    encrypted backup relay se secret ke saath lekar khud restore kar do —
+    Roy/Muse ko kuch nahi karna. Data ho to kuch nahi chhuta.
+    Wapas True = restore ho gaya ya zaroorat nahi thi."""
+    global _auto_restore_last_attempt
+    if not (BACKUP_KEY and OTP_RELAY_SECRET):
+        return True
+    with LOCK:
+        d = load()
+    if not _is_empty_db(d):
+        return True
+    if time.time() - _auto_restore_last_attempt < 1800:
+        return False
+    _auto_restore_last_attempt = time.time()
+    print("empty database: auto-restore try kar raha hu", flush=True)
+    req = urllib.request.Request(
+        OTP_RELAY_URL + "/osint/backup/latest",
+        headers={"x-osint-otp-secret": OTP_RELAY_SECRET})
+    try:
+        with urllib.request.urlopen(req, timeout=150) as r:
+            result = json.loads(r.read().decode())
+        raw = base64.b64decode(result["content_b64"], validate=True)
+        payload = decrypt_backup(raw)
+        new_data = payload["data"]
+        if _is_empty_db(new_data) or not isinstance(new_data.get("users"), list):
+            raise ValueError("backup bhi khali hai")
+    except Exception as e:
+        print("auto-restore nahi hua:", type(e).__name__, flush=True)
+        return False
+    with LOCK:
+        if not _is_empty_db(load()):  # beech mein data aa gaya ho to chhodo
+            return True
+        normalize(new_data)
+        new_data["backup_meta"] = {
+            "last_backup_ist": payload.get("created_ist", ""),
+            "auto_restored_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
+            "restored_from": payload.get("created_ist", "")}
+        save(new_data)
+    print("auto-restore ho gaya, backup date=%s users=%d" % (
+        payload.get("created_ist", "?"), len(new_data.get("users", []))),
+        flush=True)
+    return True
+
 def _backup_scheduler():
     """Roz subah 3 baje IST ke baad ek backup. Service us time band ho ya
     redeploy ho to uthte hi catch-up backup bhejta hai (din mein ek hi
@@ -401,10 +453,18 @@ def _backup_scheduler():
     while True:
         try:
             if BACKUP_KEY and OTP_RELAY_SECRET:
+                # Pehle khali DB ka auto-restore, fir hi daily backup —
+                # aur khali DB ka backup kabhi auto nahi jayega, taaki
+                # achha pinned backup usse dab na jaye.
+                auto_restore_if_empty()
                 ist_now = datetime.now(IST)
                 if ist_now.hour >= BACKUP_HOUR_IST:
                     with LOCK:
-                        meta = load().get("backup_meta") or {}
+                        current = load()
+                        meta = current.get("backup_meta") or {}
+                    if _is_empty_db(current):
+                        time.sleep(60)
+                        continue
                     if (meta.get("last_backup_date") != ist_now.strftime("%Y-%m-%d")
                             and time.time() - _backup_last_attempt >= 1800):
                         _backup_last_attempt = time.time()
@@ -1359,7 +1419,10 @@ The key is stored on the server only, masked here, and never shown to users.</p>
 <p class="small">Roz subah <b>3:00 AM IST</b> poora data (users, wallet, lookups,
 settings, connected APIs) <b>encrypted</b> file bankar tumhare Telegram
 (@panalrishubot) ke private DM mein jata hai — kisi channel/group mein nahi.
-File par website URL aur date saaf likha hota hai taaki pehchan ho.</p>
+File par website URL aur date saaf likha hota hai taaki pehchan ho.
+Latest backup DM mein <b>pin</b> bhi rehta hai: agar database kabhi
+khali/naya ho jaye to website <b>khud auto-restore</b> kar legi, tumhe
+kuch nahi karna.</p>
 <p class="small">Last backup: <b>{esc((d.get('backup_meta') or {}).get('last_backup_ist') or 'abhi tak nahi')}</b>
 · Backup system: <b>{'ON' if BACKUP_KEY and OTP_RELAY_SECRET else 'OFF (env missing)'}</b></p>
 <form method="post" action="/admin/backup-now">
