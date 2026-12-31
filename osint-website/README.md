@@ -89,20 +89,21 @@ The site reads a single `DATABASE_URL` env var and works with any Postgres:
 - Roz subah **3:00 AM IST** (service late uthe to catch-up, din mein ek
   auto backup) poora data — users, wallet, lookups/history, settings,
   connected APIs — **encrypted** file (`rishu-osint-backup-YYYYMMDD-HHMM-IST.enc.json`)
-  bankar ott-relay ke through @panalrishubot se Roy ke **private DM** mein
-  jata hai, kisi channel/group mein nahi. Caption/file par website URL aur
+  bankar ott-relay ke through @panalrishubot se Roy ke **private storage
+  channel** mein jata hai, kisi public channel/group mein nahi. Caption/file par website URL aur
   date saaf likha hota hai. API keys sirf encrypted hisse mein hain.
 - Encryption: ChaCha20 + HMAC-SHA256, key sirf Railway env `BACKUP_KEY`
   mein hai (code/chat mein kabhi nahi). Relay ko bhejne ke liye wahi
   `OTP_RELAY_SECRET` chalta hai jo admin OTP ke liye hai.
 - Admin panel → **Backup & Restore**: "Backup now" button kabhi bhi, aur
   restore ke liye Telegram se file download karke upload + `RESTORE`
-  likho. Restore se pehle current data ka backup bhi DM mein jata hai.
+  likho. Restore se pehle current data ka backup bhi storage channel mein jata hai.
 - **Remember me**: login/signup par checkbox (default on) — 90 din ki
   HttpOnly secure cookie, dobara aane par automatic login. Bina remember
   ke 1 din. Logout par cookie khatm. Admin session hamesha 7 din + OTP.
-- **Auto-restore**: latest achha backup Roy ke Telegram DM mein pin rehta
-  hai (Railway ke bahar). Database khali/naya mile (koi user/API nahi) to
+- **Auto-restore**: latest achha backup Roy ke private storage channel
+  mein pin rehta hai (Railway ke bahar; purana DM pin fallback hai).
+  Database khali/naya mile (koi user/API nahi) to
   website khud relay se secret ke saath pinned encrypted backup lekar
   restore kar leti hai — kisi ko kuch nahi karna. Khali DB ka auto backup
   kabhi nahi jata, taaki achha pinned backup dab na jaye.

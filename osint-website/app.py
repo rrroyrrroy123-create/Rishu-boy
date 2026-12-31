@@ -431,7 +431,7 @@ def _retry_pending_topup_bills():
         _send_topup_bill(req_id)
 
 
-# ---------------- encrypted backup (Telegram DM) ----------------
+# ---------------- encrypted backup (private storage channel) ----------------
 IST = timezone(timedelta(hours=5, minutes=30))
 _backup_last_attempt = 0.0
 
@@ -506,8 +506,9 @@ def decrypt_backup(raw):
 
 def send_backup(reason):
     """Poora data (users, wallet, lookups/history, settings, connected
-    APIs) encrypted karke relay ko do; relay @panalrishubot se sirf Roy
-    ke private DM mein file bhejta hai. Wapas (ok, message)."""
+    APIs) encrypted karke relay ko do; relay @panalrishubot se Roy ke
+    private storage channel mein file bhej kar pin karta hai (purana DM
+    pin fallback hai). Wapas (ok, message)."""
     if not BACKUP_KEY:
         return False, "Backup is off: BACKUP_KEY is not set."
     if not OTP_RELAY_SECRET:
@@ -540,16 +541,25 @@ def send_backup(reason):
         return False, "The backup could not be sent on Telegram. Please try again in a little while."
     if result.get("ok") is not True:
         return False, "The backup could not be sent on Telegram. Please try again in a little while."
+    destination = result.get("destination") or "dm"
     with LOCK:
         d = load()
-        d["backup_meta"] = {"last_backup_ist": payload["created_ist"],
-                            "last_backup_date": ist_now.strftime("%Y-%m-%d"),
-                            "last_reason": reason,
-                            "message_id": result.get("message_id")}
+        meta = dict(d.get("backup_meta") or {})
+        meta.update({"last_backup_ist": payload["created_ist"],
+                     "last_backup_date": ist_now.strftime("%Y-%m-%d"),
+                     "last_reason": reason,
+                     "message_id": result.get("message_id"),
+                     "destination": destination})
+        if destination == "channel":
+            meta["storage_channel"] = True
+        d["backup_meta"] = meta
         save(d)
-    print("backup sent reason=%s bytes=%d" % (reason, len(content)), flush=True)
-    return True, ("Encrypted backup sent on Telegram (%s). "
-                  "File: %s" % (payload["created_ist"], filename))
+    print("backup sent reason=%s destination=%s bytes=%d"
+          % (reason, destination, len(content)), flush=True)
+    where = ("your private storage channel" if destination == "channel"
+             else "Telegram")
+    return True, ("Encrypted backup sent to %s (%s). "
+                  "File: %s" % (where, payload["created_ist"], filename))
 
 
 def _is_empty_db(d):
@@ -595,7 +605,8 @@ def auto_restore_if_empty():
         new_data["backup_meta"] = {
             "last_backup_ist": payload.get("created_ist", ""),
             "auto_restored_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
-            "restored_from": payload.get("created_ist", "")}
+            "restored_from": payload.get("created_ist", ""),
+            "storage_channel": result.get("source") == "channel"}
         save(new_data)
     print("auto-restore ho gaya, backup date=%s users=%d" % (
         payload.get("created_ist", "?"), len(new_data.get("users", []))),
@@ -616,13 +627,22 @@ def _backup_scheduler():
                 auto_restore_if_empty()
                 _retry_pending_topup_bills()
                 ist_now = datetime.now(IST)
-                if ist_now.hour >= BACKUP_HOUR_IST:
-                    with LOCK:
-                        current = load()
-                        meta = current.get("backup_meta") or {}
-                    if _is_empty_db(current):
-                        time.sleep(60)
-                        continue
+                with LOCK:
+                    current = load()
+                    meta = current.get("backup_meta") or {}
+                if _is_empty_db(current):
+                    time.sleep(60)
+                    continue
+                # Storage channel shift: channel par pehla backup turant
+                # jaye (3 baje ka wait nahi). Channel par pahunchte hi
+                # backup_meta.storage_channel set ho jata hai, fir ye
+                # dobara nahi chalta. Fail ho to 30 minute baad try.
+                if (not meta.get("storage_channel")
+                        and time.time() - _backup_last_attempt >= 1800):
+                    _backup_last_attempt = time.time()
+                    ok, _msg = send_backup("storage-shift")
+                    print("storage-shift backup ok=%s" % ok, flush=True)
+                elif ist_now.hour >= BACKUP_HOUR_IST:
                     if (meta.get("last_backup_date") != ist_now.strftime("%Y-%m-%d")
                             and time.time() - _backup_last_attempt >= 1800):
                         _backup_last_attempt = time.time()
@@ -2179,19 +2199,19 @@ SMTP uses direct SSL (port 465)</label>
 <div class="card">
 <p class="small">Every day at <b>3:00 AM IST</b>, all data (users, wallets, lookups,
 settings and connected APIs) is sent as an <b>encrypted</b> file to your
-private Telegram DM — never to any channel or group.
+private Telegram storage channel — never to any public channel or group.
 The file name clearly shows the website and date so it is easy to identify.
-The latest backup also stays <b>pinned</b> in the DM: if the database ever
+The latest backup also stays <b>pinned</b> there: if the database ever
 becomes empty or new, the website will <b>auto-restore</b> it by itself.
 You do not need to do anything.</p>
 <p class="small">Last backup: <b>{esc((d.get('backup_meta') or {}).get('last_backup_ist') or 'none yet')}</b>
 · Backup system: <b>{'ON' if BACKUP_KEY and OTP_RELAY_SECRET else 'OFF (env missing)'}</b></p>
 <form method="post" action="/admin/backup-now">
-<button class="btn">📤 Backup now (send to Telegram DM)</button></form>
+<button class="btn">📤 Backup now (send to storage channel)</button></form>
 <h3>Restore</h3>
 <p class="small">Download the backup file from Telegram, upload it here and
 type <b>RESTORE</b> in the box. Before restoring, a backup of the current
-data will also be sent to your Telegram DM. Please note: restoring brings
+data will also be sent to your storage channel. Please note: restoring brings
 back the old data, and any newer users or wallet changes after that
 backup will be removed.</p>
 <form method="post" action="/admin/backup-restore" enctype="multipart/form-data">
@@ -2204,7 +2224,7 @@ backup will be removed.</p>
     def _handle_restore(self):
         """Admin-only restore: encrypted backup file upload -> verify +
         decrypt (BACKUP_KEY env) -> data replace. Pehle current data ka
-        backup Telegram DM mein jata hai taaki galti ho to wapas aa sake."""
+        backup storage channel mein jata hai taaki galti ho to wapas aa sake."""
         try:
             length = int(self.headers.get("Content-Length", 0) or 0)
         except ValueError:
