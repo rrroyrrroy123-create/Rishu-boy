@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rishu Retro FM — Purane Gaane, Nayi Feeling</title>
+<meta name="description" content="Rishu Retro FM: Old Bollywood, 90s hits, Punjabi aur Lo-fi gaane non-stop. Play dabao, gaane chalte rahenge.">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#171008;--card:#241809;--gold:#f5c542;--cream:#fff3d6;--muted:#c9a86a;--red:#c0392b}
+body{font-family:Georgia,'Times New Roman',serif;background:radial-gradient(1000px 600px at 50% -10%,#4a2f0d,var(--bg));color:var(--cream);min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:28px 16px 40px}
+.badge{letter-spacing:4px;font-size:12px;color:var(--gold);border:1px solid var(--gold);padding:6px 14px;border-radius:999px;text-transform:uppercase}
+h1{font-size:clamp(38px,8vw,68px);text-align:center;margin:16px 0 4px;color:var(--gold);text-shadow:0 3px 0 #7a5410}
+.tag{text-align:center;color:var(--muted);font-style:italic;margin-bottom:24px}
+.card{background:linear-gradient(160deg,#2e1f0b,var(--card));border:2px solid #6b4c14;border-radius:24px;padding:26px 22px;max-width:560px;width:100%;box-shadow:0 24px 60px rgba(0,0,0,.55);text-align:center}
+.vinyl{width:190px;height:190px;margin:4px auto 14px;border-radius:50%;background:repeating-radial-gradient(circle,#111 0 3px,#1d1d1d 3px 6px);border:6px solid #000;position:relative;box-shadow:0 14px 34px rgba(0,0,0,.6)}
+.vinyl::after{content:"RISHU\A RETRO FM";white-space:pre;position:absolute;inset:58px;border-radius:50%;background:var(--gold);color:#3a2703;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:bold;letter-spacing:1px}
+.spin{animation:spin 3.2s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#now{font-size:18px;min-height:48px;line-height:1.35}
+#catLabel{color:var(--muted);font-size:13px;letter-spacing:2px;text-transform:uppercase;margin-bottom:6px}
+.eq{display:flex;gap:4px;justify-content:center;height:26px;align-items:flex-end;margin:10px 0 4px}
+.eq i{width:6px;background:var(--gold);height:6px;border-radius:3px}
+.playing .eq i{animation:eq .7s ease-in-out infinite alternate}
+.eq i:nth-child(2){animation-delay:.15s}.eq i:nth-child(3){animation-delay:.3s}.eq i:nth-child(4){animation-delay:.1s}.eq i:nth-child(5){animation-delay:.4s}.eq i:nth-child(6){animation-delay:.25s}.eq i:nth-child(7){animation-delay:.05s}
+@keyframes eq{from{height:5px}to{height:26px}}
+.controls{display:flex;align-items:center;justify-content:center;gap:18px;margin:14px 0 6px}
+.btn{background:#3a2703;color:var(--cream);border:2px solid var(--gold);width:54px;height:54px;border-radius:50%;font-size:20px;cursor:pointer}
+.btn:active{transform:scale(.94)}
+#playBtn{width:92px;height:92px;font-size:38px;background:var(--red);border-color:var(--gold);box-shadow:0 10px 30px rgba(192,57,43,.5)}
+.small{width:44px;height:44px;font-size:16px}
+.small.on{background:var(--gold);color:#3a2703}
+.cats{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:22px 0 6px;max-width:640px}
+.cat{background:transparent;color:var(--cream);border:1.5px solid var(--muted);padding:10px 18px;border-radius:999px;font-family:inherit;font-size:15px;cursor:pointer}
+.cat.on{background:var(--gold);color:#3a2703;border-color:var(--gold);font-weight:bold}
+.vol{display:flex;align-items:center;gap:10px;justify-content:center;margin-top:14px;color:var(--muted)}
+input[type=range]{accent-color:var(--gold);width:150px}
+#playerWrap{margin-top:18px;border-radius:14px;overflow:hidden;border:1px solid #6b4c14;aspect-ratio:16/9;background:#000}
+#playerWrap iframe{width:100%;height:100%}
+.note{max-width:560px;text-align:center;color:var(--muted);font-size:13px;margin-top:20px;line-height:1.6}
+footer{margin-top:14px;color:#8a6d35;font-size:13px}
+</style>
+</head>
+<body>
+<div class="badge">★ Non-Stop Music ★</div>
+<h1>Rishu Retro FM</h1>
+<p class="tag">Purane gaane, nayi feeling — salon wali vibe, ghar baithe</p>
+
+<div class="card" id="card">
+  <div class="vinyl" id="vinyl"></div>
+  <div id="catLabel">Golden Era</div>
+  <div id="now">Play dabao, gaane shuru 🎶</div>
+  <div class="eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="controls">
+    <button class="btn small" id="shuffleBtn" title="Shuffle">🔀</button>
+    <button class="btn" id="prevBtn" title="Pichhla gaana">⏮</button>
+    <button class="btn" id="playBtn" title="Play / Pause">▶</button>
+    <button class="btn" id="nextBtn" title="Agla gaana">⏭</button>
+    <button class="btn small" id="loopBtn" title="Loop">🔁</button>
+  </div>
+  <div class="vol">🔊 <input type="range" id="vol" min="0" max="100" value="80"></div>
+  <div id="playerWrap"><div id="player"></div></div>
+</div>
+
+<div class="cats" id="cats"></div>
+
+<p class="note">Gaane YouTube ki public playlists se stream hote hain — isliye list kabhi khatam nahi hoti. Ek category chuno, play dabao, aur gaane ek ke baad ek chalte rahenge.</p>
+<footer>Rishu Retro FM • Made with ❤️ by Roy</footer>
+
+<script>
+const CATS=[
+ {name:"Golden Era",sub:"Old Bollywood",list:"PL0CaUqi81mPlQeSCgy5wvNHLRkHV0ZkLe"},
+ {name:"90s Ka Jalwa",sub:"90s Hits",list:"PL1vTfRf5ADRk8xx8h_Y0ejFu8X0roSwQj"},
+ {name:"Salon Special",sub:"Jukebox Mix",list:"PLGow-GXBzaaMvrEgo57_ycu5Dp7F3olVZ"},
+ {name:"Pindan Di Beat",sub:"Punjabi",list:"PLLmSHIEp0NOlK-EwTsuBcxQQrvIEyeiak"},
+ {name:"Chill & Chop",sub:"Lo-fi",list:"PLOzDu-MXXLlgKMA3S2FXY_XVyDrukc0si"}
+];
+let player,ready=false,playing=false,cur=0,shuffle=false,loop=false,started=false;
+const $=id=>document.getElementById(id);
+CATS.forEach((c,i)=>{
+  const b=document.createElement("button");b.className="cat"+(i===0?" on":"");
+  b.textContent=c.name+" • "+c.sub;
+  b.onclick=()=>selectCat(i,true);
+  $("cats").appendChild(b);
+});
+function selectCat(i,autoplay){
+  cur=i;
+  document.querySelectorAll(".cat").forEach((el,j)=>el.classList.toggle("on",j===i));
+  $("catLabel").textContent=CATS[i].name+" — "+CATS[i].sub;
+  if(ready){
+    if(autoplay){player.loadPlaylist({list:CATS[i].list,listType:"playlist",index:0});started=true;}
+    else player.cuePlaylist({list:CATS[i].list,listType:"playlist",index:0});
+    if(shuffle)setTimeout(()=>player.setShuffle(true),600);
+  }
+}
+const tag=document.createElement("script");tag.src="https://www.youtube.com/iframe_api";document.head.appendChild(tag);
+function onYouTubeIframeAPIReady(){
+  player=new YT.Player("player",{width:"100%",height:"100%",
+    playerVars:{listType:"playlist",list:CATS[0].list,rel:0,playsinline:1},
+    events:{
+      onReady:e=>{ready=true;player.setVolume(80);},
+      onStateChange:e=>{
+        playing=e.data===YT.PlayerState.PLAYING;
+        $("playBtn").textContent=playing?"⏸":"▶";
+        $("vinyl").classList.toggle("spin",playing);
+        $("card").classList.toggle("playing",playing);
+        if(playing){started=true;const d=player.getVideoData();if(d&&d.title)$("now").textContent=d.title;}
+      },
+      onError:()=>{setTimeout(()=>{if(player)player.nextVideo();},800);}
+    }});
+}
+$("playBtn").onclick=()=>{
+  if(!ready)return;
+  if(playing)player.pauseVideo();
+  else{if(!started){player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});started=true;}else player.playVideo();}
+};
+$("nextBtn").onclick=()=>{if(ready){started=true;player.nextVideo();}};
+$("prevBtn").onclick=()=>{if(ready)player.previousVideo();};
+$("shuffleBtn").onclick=e=>{shuffle=!shuffle;e.currentTarget.classList.toggle("on",shuffle);if(ready)player.setShuffle(shuffle);};
+$("loopBtn").onclick=e=>{loop=!loop;e.currentTarget.classList.toggle("on",loop);if(ready)player.setLoop(loop);};
+$("vol").oninput=e=>{if(ready)player.setVolume(+e.target.value);};
+</script>
+</body>
+</html>
