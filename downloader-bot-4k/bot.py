@@ -7,6 +7,8 @@ import asyncio
 import logging
 import tempfile
 import threading
+import secrets
+import string
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import urllib.parse
@@ -37,12 +39,38 @@ BOT_TOKEN = config.get("bot_token") or os.getenv("BOT_TOKEN")
 BOT_READY = False
 
 # Retro FM: live viewers + chat + song search + AI (sab memory me, free hosting)
-_RETRO_LOCK = threading.Lock()
+_RETRO_LOCK = threading.RLock()
 _RETRO_VIEWERS: dict[str, float] = {}
 _RETRO_CHAT: list[dict] = []
 _RETRO_CHAT_SEQ = 0
 _RETRO_CHAT_RATE: dict[str, float] = {}
 _RETRO_SEARCH_CACHE: dict[str, tuple[float, list]] = {}
+# Custom Room: ek host gaana chalaye, sabke phone me wahi gaana sync play ho
+_RETRO_ROOMS: dict[str, dict] = {}
+
+def _room_public(room: dict) -> dict:
+    now=time.time()
+    members={k:v for k,v in room["members"].items() if now-v["t"]<25}
+    room["members"]=members
+    if room["host"] not in members and members:
+        room["host"]=next(iter(members))
+    pos=room.get("pos",0)
+    if room.get("playing") and room.get("started_at"):
+        pos=pos+(now-room["started_at"])
+    return {"code":room["code"],"host":room["host"],"members":len(members),
+      "names":[v.get("name","Guest") for v in members.values()][:20],
+      "video_id":room.get("video_id",""),"title":room.get("title",""),
+      "playing":bool(room.get("playing")),"pos":round(pos,1),
+      "queue":room.get("queue",[]),"ai":bool(room.get("ai",True)),
+      "mood":room.get("mood",""),"seq":room.get("seq",0)}
+
+def _room_get(code: str):
+    code=re.sub(r"[^A-Z0-9]","",(code or "").upper())[:8]
+    room=_RETRO_ROOMS.get(code)
+    if room and time.time()-room.get("updated",0)>6*3600:
+        _RETRO_ROOMS.pop(code,None); return None
+    return room
+
 
 _MOOD_QUERIES = [
     (("sad", "dard", "udaas", "rona", "broken"), "sad old bollywood songs hindi kishore kumar"),
@@ -195,6 +223,13 @@ class HealthHandler(BaseHTTPRequestHandler):
             with _RETRO_LOCK:
                 msgs = [m for m in _RETRO_CHAT if m["id"] > since][-50:]
             return self._json({"messages": msgs, "live": _retro_live_count()})
+        if path == "/api/retro/room":
+            with _RETRO_LOCK:
+                room=_room_get((qs.get("code") or [""])[0])
+                if not room: return self._json({"ok":False,"error":"Room nahi mila"},404)
+                vid=(qs.get("id") or [""])[0][:64]
+                if vid: room["members"][vid]={"t":time.time(),"name":re.sub(r"[<>]","",(qs.get("name") or ["Guest"])[0])[:24] or "Guest"}
+                return self._json({"ok":True,"room":_room_public(room),"live":_retro_live_count(vid)})
         if path == "/api/retro/search":
             q = (qs.get("q") or [""])[0]
             return self._json({"query": q, "results": _youtube_search(q)})
@@ -226,6 +261,49 @@ class HealthHandler(BaseHTTPRequestHandler):
                 _RETRO_CHAT.append({"id": _RETRO_CHAT_SEQ, "name": name, "text": text, "t": int(now)})
                 del _RETRO_CHAT[:-100]
             return self._json({"ok": True, "live": _retro_live_count(vid)})
+        if path == "/api/retro/room":
+            action=str(data.get("action") or "")
+            vid=str(data.get("id") or self.client_address[0])[:64]
+            name=re.sub(r"[<>]","",str(data.get("name") or "Guest"))[:24].strip() or "Guest"
+            now=time.time()
+            with _RETRO_LOCK:
+                if action=="create":
+                    if len(_RETRO_ROOMS)>200: _RETRO_ROOMS.clear()
+                    code="".join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(5))
+                    while code in _RETRO_ROOMS: code="".join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(5))
+                    room={"code":code,"host":vid,"members":{vid:{"t":now,"name":name}},
+                      "video_id":"","title":"","playing":False,"pos":0,"started_at":0,
+                      "queue":[],"ai":True,"mood":"","seq":1,"updated":now}
+                    _RETRO_ROOMS[code]=room
+                    return self._json({"ok":True,"room":_room_public(room)})
+                room=_room_get(str(data.get("code") or ""))
+                if not room: return self._json({"ok":False,"error":"Room nahi mila, code check karo"},404)
+                room["members"][vid]={"t":now,"name":name}; room["updated"]=now
+                if action=="join":
+                    return self._json({"ok":True,"room":_room_public(room)})
+                if action=="leave":
+                    room["members"].pop(vid,None)
+                    return self._json({"ok":True,"room":_room_public(room)})
+                # Sirf host control kare; host gayab ho to _room_public naya host bana deta hai
+                _room_public(room)
+                if vid!=room["host"]:
+                    return self._json({"ok":False,"error":"Sirf room banane wala gaana badal sakta hai","room":_room_public(room)},403)
+                if action=="play":
+                    room["video_id"]=re.sub(r"[^\w-]","",str(data.get("video_id") or ""))[:20]
+                    room["title"]=str(data.get("title") or "")[:140]
+                    room["playing"]=True; room["pos"]=float(data.get("pos") or 0); room["started_at"]=now
+                    if isinstance(data.get("queue"),list): room["queue"]=data["queue"][:20]
+                    if data.get("mood") is not None: room["mood"]=str(data.get("mood"))[:120]
+                    room["seq"]+=1
+                elif action=="pause":
+                    room["pos"]=float(data.get("pos") or room.get("pos",0)); room["playing"]=False; room["started_at"]=0; room["seq"]+=1
+                elif action=="resume":
+                    room["pos"]=float(data.get("pos") or room.get("pos",0)); room["playing"]=True; room["started_at"]=now; room["seq"]+=1
+                elif action=="ai":
+                    room["ai"]=bool(data.get("ai",True))
+                    if data.get("mood") is not None: room["mood"]=str(data.get("mood"))[:120]
+                    room["seq"]+=1
+                return self._json({"ok":True,"room":_room_public(room)})
         if path == "/api/retro/ai":
             query, reply, mode = _gemini_song_query(str(data.get("prompt") or ""))
             return self._json({"query": query, "reply": reply, "ai": mode,
@@ -234,6 +312,45 @@ class HealthHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def _retro_backup_loop():
+    """Data zyada ho jaye to Telegram storage channel me snapshot backup.
+    Sirf tab chalega jab DockHosting env me RETRO_BACKUP_CHAT_ID set ho aur
+    is bot ko us private channel me admin kiya gaya ho. Admin/OTP bot
+    (@panalrishubot) isme bilkul use/public nahi hota."""
+    chat_id = os.getenv("RETRO_BACKUP_CHAT_ID", "").strip()
+    if not chat_id or not BOT_TOKEN:
+        return
+    last = ""
+    while True:
+        time.sleep(600)
+        try:
+            with _RETRO_LOCK:
+                snap = {"t": int(time.time()), "chat": _RETRO_CHAT[-100:],
+                        "rooms": {c: {k: v for k, v in r.items() if k != "members"}
+                                  for c, r in _RETRO_ROOMS.items()}}
+            blob = json.dumps(snap, ensure_ascii=False)
+            if blob == last or len(blob) < 200:
+                continue
+            boundary = "----retro" + secrets.token_hex(8)
+            payload = (
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nRishu Retro FM data backup\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"retro-backup.json\"\r\n"
+                f"Content-Type: application/json\r\n\r\n{blob}\r\n--{boundary}--\r\n"
+            ).encode()
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument", data=payload, method="POST",
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+            urllib.request.urlopen(req, timeout=30).read()
+            last = blob
+            logger.info("retro backup Telegram storage me gaya")
+        except Exception as e:
+            logger.warning("retro backup fail: %s", e)
+
+
+threading.Thread(target=_retro_backup_loop, daemon=True).start()
 
 
 def start_health_server():
