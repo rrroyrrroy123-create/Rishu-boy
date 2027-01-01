@@ -1,5 +1,7 @@
 import os
+import re
 import json
+import base64
 import time
 import asyncio
 import logging
@@ -63,66 +65,122 @@ if not API_ID or not API_HASH or not BOT_TOKEN:
 client = TelegramClient("bot_session", int(API_ID), API_HASH)
 
 # Store pending URLs by message ID so callback buttons know which URL to download
-PENDING_URLS: dict[int, str] = {}
+PENDING_URLS: dict[tuple[int,int], str] = {}
 MAX_FILE_SIZE_MB = int(config.get("max_file_size_mb", 2000))  # Telegram MTProto bot limit is 2 GB
 
 
-def download_media_sync(url: str, quality: str, output_dir: str) -> tuple[str, str, bool]:
-    """
-    Downloads video (up to 4K) or audio (MP3) using yt-dlp.
-    Returns (file_path, title, is_audio).
-    """
+def _cookies_file(output_dir: str):
+    raw = os.getenv("COOKIES_TXT") or ""
+    b64 = os.getenv("COOKIES_B64") or os.getenv("YT_COOKIES_BASE64") or ""
+    if b64 and not raw:
+        try:
+            raw = base64.b64decode(b64).decode("utf-8", "ignore")
+        except Exception:
+            raw = ""
+    if not raw.strip():
+        return None
+    path = os.path.join(output_dir, "cookies.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(raw)
+    return path
+
+
+def _base_opts(url, quality, output_dir):
     is_audio = quality == "audio"
-
     if is_audio:
-        ydl_opts = {
-            "format": "bestaudio/best",
-            "outtmpl": os.path.join(output_dir, "%(title).80s.%(ext)s"),
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-            "postprocessors": [
-                {
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": "192",
-                }
-            ],
-        }
+        fmt = "bestaudio[ext=m4a]/bestaudio/best"
     else:
-        height = int(quality)
-        ydl_opts = {
-            "format": (
-                f"bestvideo[height<={height}]+bestaudio/"
-                f"best[height<={height}]/best"
-            ),
-            "outtmpl": os.path.join(output_dir, "%(title).80s.%(ext)s"),
-            "merge_output_format": "mp4",
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-        }
-
+        h = int(quality)
+        fmt = (f"bv*[height<={h}]+ba/b[height<={h}]/"
+               f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best")
+    opts = {
+        "format": fmt,
+        "outtmpl": os.path.join(output_dir, "%(title).80s.%(ext)s"),
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "retries": 5,
+        "fragment_retries": 5,
+        "socket_timeout": 30,
+        "geo_bypass": True,
+        "http_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
+        "js_runtimes": {"node": {}, "deno": {}},
+    }
+    if is_audio:
+        opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]
+    else:
+        opts["merge_output_format"] = "mp4"
+    ck = _cookies_file(output_dir)
+    if ck:
+        opts["cookiefile"] = ck
     ffmpeg_path = os.getenv("FFMPEG_PATH")
     if ffmpeg_path:
-        ydl_opts["ffmpeg_location"] = ffmpeg_path
+        opts["ffmpeg_location"] = ffmpeg_path
+    return opts
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        filename = ydl.prepare_filename(info)
-        base, _ = os.path.splitext(filename)
 
-        if is_audio:
-            mp3_path = f"{base}.mp3"
-            if os.path.exists(mp3_path):
-                filename = mp3_path
-        else:
-            mp4_path = f"{base}.mp4"
-            if os.path.exists(mp4_path):
-                filename = mp4_path
+def download_media_sync(url: str, quality: str, output_dir: str) -> tuple[str, str, bool]:
+    """Retry alag YouTube player clients se; Instagram/generic fallback format se."""
+    is_audio = quality == "audio"
+    is_yt = bool(re.search(r"(youtube\.com|youtu\.be)", url, re.I))
+    clients = ["android_vr", "android", "ios", "tv", "mweb", "web_safari", "web"] if is_yt else [None]
+    po = os.getenv("YT_PO_TOKEN") or ""
+    last_err = None
+    for i, client_name in enumerate(clients):
+        attempt_dir = os.path.join(output_dir, f"try{i}")
+        os.makedirs(attempt_dir, exist_ok=True)
+        opts = _base_opts(url, quality, attempt_dir)
+        if client_name:
+            yt_args = {"player_client": [client_name]}
+            if po:
+                yt_args["po_token"] = [po]
+            opts["extractor_args"] = {"youtube": yt_args}
+        if i == len(clients) - 1 and not is_audio:
+            opts["format"] = "best/bv*+ba"  # last fallback: jo mile wahi
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                if info.get("_type") == "playlist" and info.get("entries"):
+                    info = next(e for e in info["entries"] if e)
+                filename = ydl.prepare_filename(info)
+                base, _ = os.path.splitext(filename)
+                for cand in ([f"{base}.mp3"] if is_audio else [f"{base}.mp4", f"{base}.mkv", f"{base}.webm"]):
+                    if os.path.exists(cand):
+                        filename = cand
+                        break
+                if not os.path.exists(filename):
+                    files = [os.path.join(attempt_dir, f) for f in os.listdir(attempt_dir) if f != "cookies.txt"]
+                    if not files:
+                        raise RuntimeError("downloaded file not found")
+                    filename = max(files, key=os.path.getsize)
+                return filename, info.get("title", "Media"), is_audio
+        except Exception as e:
+            last_err = e
+            logger.warning("Attempt %s (%s) fail: %s", i + 1, client_name, e)
+            continue
+    raise last_err or RuntimeError("download failed")
 
-        title = info.get("title", "Media")
-        return filename, title, is_audio
+
+def friendly_error(e: Exception) -> str:
+    m = str(e).lower()
+    if "sign in to confirm" in m or "not a bot" in m:
+        return "❌ YouTube ne server ko bot samajh kar roka hai. Thodi der baad phir try karo, ya dusri quality chuno. Agar baar-baar ho to admin ko cookies lagane padenge."
+    if "no video formats" in m:
+        return "❌ Is link me video nahi mila. Ye photo/carousel post ho sakta hai, ya login chahiye. Public reel/video ka link bhejo."
+    if "private" in m or "login" in m:
+        return "❌ Ye private/login wala content hai, public link bhejo."
+    if "unavailable" in m or "removed" in m:
+        return "❌ Video available nahi hai (delete/region block ho sakta hai)."
+    return "❌ Download nahi ho paya. Link public aur sahi hai check karke phir try karo, ya dusri quality chuno."
+
+
+def quality_buttons():
+    return [
+        [Button.inline("🎬 4K / Best (2160p)", data=b"q:2160"),
+         Button.inline("📺 1080p (Full HD)", data=b"q:1080")],
+        [Button.inline("📱 720p (HD)", data=b"q:720"),
+         Button.inline("🎵 Audio (MP3)", data=b"q:audio")],
+    ]
 
 
 @client.on(events.NewMessage(pattern=r"^/start$"))
@@ -137,32 +195,23 @@ async def start_handler(event: events.NewMessage.Event) -> None:
 async def url_handler(event: events.NewMessage.Event) -> None:
     if not event.raw_text or event.raw_text.startswith("/"):
         return
-
-    url = event.raw_text.strip()
-    if not (url.startswith("http://") or url.startswith("https://")):
+    m = re.search(r"https?://\S+", event.raw_text)
+    if not m:
         await event.respond("कृपया एक सही वीडियो लिंक (URL) भेजें।")
         return
-
-    buttons = [
-        [
-            Button.inline("🎬 4K / Best (2160p)", data=b"q:2160"),
-            Button.inline("📺 1080p (Full HD)", data=b"q:1080"),
-        ],
-        [
-            Button.inline("📱 720p (HD)", data=b"q:720"),
-            Button.inline("🎵 Audio (MP3)", data=b"q:audio"),
-        ],
-    ]
-
-    msg = await event.respond("क्वालिटी चुनें:", buttons=buttons)
-    PENDING_URLS[msg.id] = url
+    url = m.group(0).rstrip(").,]")
+    # Link milte hi turant quality buttons (metadata check ka wait nahi)
+    msg = await event.respond("✅ Link mil gaya! Quality chunein:", buttons=quality_buttons())
+    if len(PENDING_URLS) > 500:
+        PENDING_URLS.clear()
+    PENDING_URLS[(event.chat_id, msg.id)] = url
 
 
 @client.on(events.CallbackQuery(pattern=rb"^q:(.+)$"))
 async def quality_callback(event: events.CallbackQuery.Event) -> None:
     quality = event.pattern_match.group(1).decode("utf-8")
     msg_id = event.message_id
-    url = PENDING_URLS.pop(msg_id, None)
+    url = PENDING_URLS.get((event.chat_id, msg_id))
 
     if not url:
         await event.answer("यह लिंक एक्सपायर हो गया है, कृपया दोबारा भेजें।", alert=True)
@@ -214,13 +263,12 @@ async def quality_callback(event: events.CallbackQuery.Event) -> None:
                 progress_callback=progress_callback,
             )
 
+            PENDING_URLS.pop((event.chat_id, msg_id), None)
             await event.delete()
 
         except Exception as e:
             logger.error("Error processing %s: %s", url, e)
-            await event.edit(
-                "❌ डाउनलोड करने में समस्या आई। कृपया सुनिश्चित करें कि लिंक पब्लिक और सही है।"
-            )
+            await event.edit(friendly_error(e) + "\n\nPhir try karne ke liye quality chunein:", buttons=quality_buttons())
 
 
 def main() -> None:
