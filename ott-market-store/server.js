@@ -960,6 +960,61 @@ function normalizeUtr(raw) {
   const utr = cleanText(raw, 30).toUpperCase().replace(/[\s-]/g, '');
   return /^[A-Z0-9]{6,22}$/.test(utr) ? utr : null;
 }
+// Stock sirf payment confirm hone par ghatta hai (2027-01-01 Roy: fake
+// orders stock out kar dete the). Naye order par stockDeducted=false rehta
+// hai; purane orders (flag nahi hai) ka stock order bante hi ghat chuka tha,
+// isliye unhe deducted maano jab tak cancel par wapas na mila ho.
+function orderStockDeducted(order) {
+  if (typeof order.stockDeducted === 'boolean') return order.stockDeducted;
+  return !order.stockRestored;
+}
+function orderPromoCounted(order) {
+  if (typeof order.promoCounted === 'boolean') return order.promoCounted;
+  return !order.promoRestored;
+}
+// Paid hone par stock ghatao (ek hi baar). Stock kam ho to error, payment
+// approve nahi hoga — pehle Roy stock badhaye. force=true (Telegram payment
+// aa chuka hai) par jitna hai utna ghata do, payment wapas nahi ja sakta.
+function deductStockForPaidOrder(order, force = false) {
+  if (orderStockDeducted(order)) { order.stockDeducted = true; return null; }
+  if (!force) {
+    for (const item of order.items) {
+      const product = db.products.find((x) => x.id === item.id);
+      if (product && (product.stock || 0) < item.qty) {
+        return `${product.name} has low stock (only ${product.stock || 0} left). Please add more stock first, then approve the payment.`;
+      }
+    }
+  }
+  for (const item of order.items) {
+    const product = db.products.find((x) => x.id === item.id);
+    if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
+  }
+  order.stockDeducted = true;
+  order.stockRestored = false;
+  if (order.promoCode && !orderPromoCounted(order)) {
+    const promo = (db.promos || []).find((x) => x.code === order.promoCode);
+    if (promo) promo.usedCount = (promo.usedCount || 0) + 1;
+    order.promoCounted = true;
+    order.promoRestored = false;
+  }
+  return null;
+}
+// Cancel par stock/promo wapas — sirf tab jab paid par ghata/gina tha.
+function restoreStockForCancelledOrder(order) {
+  if (orderStockDeducted(order)) {
+    for (const item of order.items) {
+      const product = db.products.find((x) => x.id === item.id);
+      if (product) product.stock = (product.stock || 0) + item.qty;
+    }
+  }
+  order.stockDeducted = false;
+  order.stockRestored = true;
+  if (order.promoCode && orderPromoCounted(order)) {
+    const promo = (db.promos || []).find((x) => x.code === order.promoCode);
+    if (promo) promo.usedCount = Math.max(0, (promo.usedCount || 0) - 1);
+  }
+  if (order.promoCode) { order.promoCounted = false; order.promoRestored = true; }
+}
 // UPI payment approve/reject: admin panel aur Telegram button dono yahi chalate hain.
 // Double-approve block hai: ek baar decide ho jaye to dobara kuch nahi badlega.
 function decideUpiPayment(order, decision, via) {
@@ -973,18 +1028,14 @@ function decideUpiPayment(order, decision, via) {
     return { error: 'This order has no payment waiting for verification.' };
   }
   if (decision === 'approved') {
+    // Stock abhi ghatega, payment confirm par hi. Stock kam ho to approve
+    // roko, order verification_pending hi rahega.
+    const stockError = deductStockForPaidOrder(order);
+    if (stockError) return { error: stockError };
     order.paymentStatus = 'paid';
     order.paidAt = new Date().toISOString();
     order.paymentVerifiedVia = via;
-    if (order.status === 'Pending') order.status = 'Paid';
-    if (order.status === 'Cancelled' && order.stockRestored) {
-      for (const item of order.items) {
-        const product = db.products.find((x) => x.id === item.id);
-        if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
-      }
-      order.stockRestored = false;
-      order.status = 'Paid';
-    }
+    if (order.status === 'Pending' || order.status === 'Cancelled') order.status = 'Paid';
   } else {
     order.paymentStatus = 'rejected';
     order.paymentRejectedAt = new Date().toISOString();
@@ -1542,21 +1593,13 @@ async function handleTelegramWebhook(req, res) {
         return sendJSON(res, 200, { ok: true });
       }
       const wasCancelled = order.status === 'Cancelled';
+      deductStockForPaidOrder(order, true); // payment aa chuka, stock ab ghatega
       order.paymentStatus = 'paid';
       order.status = 'Paid';
       order.telegramChargeId = cleanText(payment.telegram_payment_charge_id, 128);
       order.providerChargeId = cleanText(payment.provider_payment_charge_id, 128);
       order.paidAt = new Date().toISOString();
       order.telegramChatId = message.chat.id;
-      if (wasCancelled && order.stockRestored) {
-        // Cancel par stock wapas mil chuka tha, ab payment aa gaya hai to
-        // stock dobara ghatao (jitna hai utna), warna wahi plan dobara bikega
-        for (const item of order.items) {
-          const product = db.products.find((x) => x.id === item.id);
-          if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
-        }
-        order.stockRestored = false;
-      }
       saveDB();
       audit('payment_paid', { orderId: order.id, total: order.total, wasCancelled });
       await telegramAPI('sendMessage', {
@@ -1650,40 +1693,15 @@ function deleteProduct(id) {
 function changeOrderStatus(order, newStatus) {
   const previousStatus = order.status;
   const wasCancelled = previousStatus === 'Cancelled';
-  // Promo use-count bhi stock jaisa hi: cancel par wapas, dobara chalu
-  // karne par phir gino — warna use-limit wala promo cancel hue orders
-  // se hi khatam ho jata tha (promoRestored flag, ek hi baar)
-  const promo = order.promoCode
-    ? (db.promos || []).find((x) => x.code === order.promoCode)
-    : null;
-  if (wasCancelled && newStatus !== 'Cancelled' && order.stockRestored) {
-    for (const item of order.items) {
-      const product = db.products.find((x) => x.id === item.id);
-      if (product && (product.stock || 0) < item.qty) {
-        return { error: `${product.name} has low stock (only ${product.stock || 0} left). Please add more stock first, then continue with the order.` };
-      }
-    }
-    for (const item of order.items) {
-      const product = db.products.find((x) => x.id === item.id);
-      if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
-    }
-    order.stockRestored = false;
-    if (promo && order.promoRestored) {
-      promo.usedCount = (promo.usedCount || 0) + 1;
-      order.promoRestored = false;
-    }
+  // Paid/Confirmed/Delivered matlab payment mil gaya: stock tabhi ghatega.
+  // Pending par wapas lane se stock nahi ghatega (unpaid hai).
+  if (newStatus !== 'Cancelled' && ['Paid', 'Confirmed', 'Delivered'].includes(newStatus)) {
+    const stockError = deductStockForPaidOrder(order);
+    if (stockError) return { error: stockError };
   }
   order.status = newStatus;
-  if (newStatus === 'Cancelled' && !wasCancelled && !order.stockRestored) {
-    for (const item of order.items) {
-      const product = db.products.find((x) => x.id === item.id);
-      if (product) product.stock = (product.stock || 0) + item.qty;
-    }
-    order.stockRestored = true;
-    if (promo && !order.promoRestored) {
-      promo.usedCount = Math.max(0, (promo.usedCount || 0) - 1);
-      order.promoRestored = true;
-    }
+  if (newStatus === 'Cancelled' && !wasCancelled) {
+    restoreStockForCancelledOrder(order);
   }
   saveDB();
   return { previousStatus };
@@ -2304,12 +2322,9 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 429, { error: 'Too many orders. Please try again after one hour.' });
       }
       rateLimitHit(`orders:${ip}`);
-      // Stock reserve kar do, taaki ek hi plan do logo ko na bik jaye
-      for (const item of orderItems) {
-        const product = db.products.find((x) => x.id === item.id);
-        if (product) product.stock = Math.max(0, (product.stock || 0) - item.qty);
-      }
-      if (appliedPromo) appliedPromo.usedCount = (appliedPromo.usedCount || 0) + 1;
+      // Stock/promo yahan NAHI ghatega: fake order stock out kar dete the.
+      // Payment confirm (approve/auto-verify) par hi deductStockForPaidOrder
+      // chalega. Stock check upar sirf ye batata hai ki plan bikne layak hai.
       const order = {
         // 12 hex character — purana 8 wala ID guess karna aasaan tha,
         // aur usi ID se Telegram invoice bhi mil jata tha
@@ -2319,7 +2334,7 @@ const server = http.createServer(async (req, res) => {
         customerId: customerSession ? customerSession.customer.id : '',
         customerEmail: customerSession ? customerSession.customer.email : '',
         items: orderItems, subtotal, promoCode, promoDiscount, total,
-        status: 'Pending', paymentStatus: 'unpaid',
+        status: 'Pending', paymentStatus: 'unpaid', stockDeducted: false, promoCounted: false,
         createdAt: new Date().toISOString()
       };
       db.orders.unshift(order);
@@ -2694,6 +2709,44 @@ const server = http.createServer(async (req, res) => {
           orderId: order.id, amount: order.total,
           customer: order.customerEmail || order.name
         });
+      }
+
+      // Gmail UTR auto-verify ke liye pending payments ki list (relay secret
+      // ke peeche): watcher sirf in UTR ko Gmail mein dhundhega.
+      if (p === '/api/admin/relay/pending-payments' && req.method === 'GET') {
+        const pending = db.orders
+          .filter((o) => o.paymentStatus === 'verification_pending' && o.utr)
+          .slice(0, 50)
+          .map((o) => ({ orderId: o.id, utr: o.utr, amount: o.total, utrSubmittedAt: o.utrSubmittedAt || null }));
+        return sendJSON(res, 200, { ok: true, pending });
+      }
+
+      // Gmail payment email se UTR+amount match ho to auto-approve.
+      // Sirf relay secret wala caller (Muse watcher) chala sakta hai;
+      // amount order total se exact match hona chahiye, UTR ek hi baar
+      // use hoga (paid order dobara approve nahi hota).
+      if (p === '/api/admin/relay/payment-auto-verify' && req.method === 'POST') {
+        const body = await readBody(req);
+        const utr = normalizeUtr(body.utr);
+        const amount = Number(body.amount);
+        if (!utr || !Number.isFinite(amount) || amount <= 0) {
+          return sendJSON(res, 400, { ok: false, error: 'Wrong UTR or amount.' });
+        }
+        const order = db.orders.find((o) => o.utr === utr &&
+          o.paymentStatus === 'verification_pending');
+        if (!order) return sendJSON(res, 404, { ok: false, not_found: true, error: 'No pending order with this UTR.' });
+        if (Math.round(amount) !== order.total) {
+          audit('payment_auto_verify_amount_mismatch', { orderId: order.id });
+          return sendJSON(res, 400, { ok: false, error: 'Amount does not match the order total.' });
+        }
+        const result = decideUpiPayment(order, 'approved', 'gmail_utr_auto');
+        if (result.error) return sendJSON(res, 400, { ok: false, error: result.error });
+        audit('payment_auto_verified', { orderId: order.id, amount: order.total });
+        notifyAdmin(orderBillMessage(order,
+          '💰 PAID Order — OTT MARKET\nGmail UTR match se payment auto-verify ho gaya, ab delivery karo.',
+          'UPI Payment — PAID (Gmail auto-verify) ✅', order.paidAt),
+          { orderId: order.id, contact: order.contact, telegramId: orderTelegramId(order) || '' }).catch(() => {});
+        return sendJSON(res, 200, { ok: true, status: 'approved', orderId: order.id, amount: order.total });
       }
 
       // Promo codes (admin bot): list / banao-badlo / hatao
