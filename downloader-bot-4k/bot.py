@@ -123,7 +123,8 @@ def download_media_sync(url: str, quality: str, output_dir: str) -> tuple[str, s
     """Retry alag YouTube player clients se; Instagram/generic fallback format se."""
     is_audio = quality == "audio"
     is_yt = bool(re.search(r"(youtube\.com|youtu\.be)", url, re.I))
-    clients = ["android_vr", "android", "ios", "tv", "mweb", "web_safari", "web"] if is_yt else [None]
+    # mweb/tv/web_safari pehle: in par PO-token flow trigger hota hai (bgutil docs)
+    clients = ["mweb", "tv", "web_safari", "android_vr", "web"] if is_yt else [None]
     po = os.getenv("YT_PO_TOKEN") or ""
     last_err = None
     for i, client_name in enumerate(clients):
@@ -135,6 +136,12 @@ def download_media_sync(url: str, quality: str, output_dir: str) -> tuple[str, s
             if po:
                 yt_args["po_token"] = [po]
             opts["extractor_args"] = {"youtube": yt_args}
+            # bgutil PO-token script (Docker me /opt/bgutil/server) — bina cookies try
+            bgutil_home = os.getenv("BGUTIL_SERVER_HOME", "/opt/bgutil/server")
+            if os.path.isdir(bgutil_home):
+                opts["extractor_args"]["youtubepot-bgutilscript"] = {
+                    "server_home": [bgutil_home]
+                }
         if i == len(clients) - 1 and not is_audio:
             opts["format"] = "best/bv*+ba"  # last fallback: jo mile wahi
         try:
