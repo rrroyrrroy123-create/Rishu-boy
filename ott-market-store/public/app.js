@@ -107,8 +107,10 @@ function bestDiscount(list) {
   }
   return best;
 }
-function bannerSlide({ cls, tag, title, sub, logos, category, search }) {
+function bannerSlide({ cls, tag, title, sub, logos, category, search, image }) {
   const logoHtml = logos.map((p) => iconHtml(p)).join('');
+  const imgHtml = image && /^data:image\//.test(image)
+    ? `<img class="offer-poster" src="${image}" alt="${esc(title)}">` : '';
   return `<div class="offer-slide ${esc(cls)}" data-banner-category="${esc(category || 'All')}" data-banner-search="${esc(search || '')}" role="button" tabindex="0" aria-label="${esc(title)} — see products">
     <div class="offer-text">
       <span class="offer-tag">${esc(tag)}</span>
@@ -116,7 +118,7 @@ function bannerSlide({ cls, tag, title, sub, logos, category, search }) {
       <p>${esc(sub)}</p>
       <span class="offer-cta">See Now →</span>
     </div>
-    <div class="offer-logos">${logoHtml}</div>
+    ${imgHtml || `<div class="offer-logos">${logoHtml}</div>`}
   </div>`;
 }
 // keepSlide=true keeps the current offer slide (used by auto-refresh,
@@ -129,6 +131,15 @@ function renderBanner(keepSlide) {
   const byCategory = (cat) => inStock.filter((p) => p.category === cat);
   const byId = (id) => inStock.find((p) => p.id === id);
   const slides = [];
+
+  // Combo offer slide: Netflix 4K + Prime Video, 6 months, ₹1199 (Roy approved).
+  slides.push(bannerSlide({
+    cls: 'slide-ott', tag: '🎬 COMBO OFFER',
+    title: 'Netflix 4K + Prime Video — 6 Months ₹1199',
+    sub: 'Combo plan offer. Order on the website, delivery on Telegram.',
+    logos: [], category: 'OTT',
+    image: window.COMBO_POSTER || ''
+  }));
 
   const ott = byCategory('OTT');
   // New Year gift slide: sirf 1 January 2027 00:00 IST se 2 January
