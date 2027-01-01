@@ -138,6 +138,13 @@ def _base_opts(url, quality, output_dir, user_cookies=None):
         "http_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
         "js_runtimes": {"node": {}, "deno": {}},
     }
+    # Browser impersonation (curl-cffi): bina cookies android_vr client
+    # ke formats milne ke chance badh jate hain
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        opts["impersonate"] = ImpersonateTarget("chrome")
+    except Exception:
+        pass
     if is_audio:
         opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]
     else:
@@ -155,8 +162,9 @@ def download_media_sync(url: str, quality: str, output_dir: str, user_cookies: b
     """Retry alag YouTube player clients se; Instagram/generic fallback format se."""
     is_audio = quality == "audio"
     is_yt = bool(re.search(r"(youtube\.com|youtu\.be)", url, re.I))
-    # mweb/tv/web_safari pehle: in par PO-token flow trigger hota hai (bgutil docs)
-    clients = ["mweb", "tv", "web_safari", "android_vr", "web"] if is_yt else [None]
+    # android_vr pehle: impersonation ke saath bina cookies formats mile (test 2027-01-01)
+    # phir mweb/tv/web_safari: in par PO-token flow trigger hota hai (bgutil docs)
+    clients = ["android_vr", "mweb", "tv", "web_safari", "web_creator", "tv_embedded", "web"] if is_yt else [None]
     po = os.getenv("YT_PO_TOKEN") or ""
     last_err = None
     for i, client_name in enumerate(clients):
