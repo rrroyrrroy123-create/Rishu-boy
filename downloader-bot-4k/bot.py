@@ -66,10 +66,42 @@ client = TelegramClient("bot_session", int(API_ID), API_HASH)
 
 # Store pending URLs by message ID so callback buttons know which URL to download
 PENDING_URLS: dict[tuple[int,int], str] = {}
+# Per-user cookies (sirf memory me, disk par nahi). Download ke baad delete.
+USER_COOKIES: dict[int, bytes] = {}
+MAX_COOKIES_BYTES = 1024 * 1024
 MAX_FILE_SIZE_MB = int(config.get("max_file_size_mb", 2000))  # Telegram MTProto bot limit is 2 GB
 
 
-def _cookies_file(output_dir: str):
+def _valid_netscape_cookies(data: bytes) -> bool:
+    """Netscape cookies.txt format check. Content kabhi log nahi hota."""
+    try:
+        text = data.decode("utf-8")
+    except Exception:
+        return False
+    good = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        # domain, flag, path, secure, expiry, name, value
+        if len(parts) != 7 or "." not in parts[0] or not parts[5]:
+            return False
+        if parts[1] not in ("TRUE", "FALSE") or parts[3] not in ("TRUE", "FALSE"):
+            return False
+        if not parts[4].isdigit():
+            return False
+        good += 1
+    return good > 0
+
+
+def _cookies_file(output_dir: str, user_cookies: bytes | None = None):
+    if user_cookies:
+        path = os.path.join(output_dir, "cookies.txt")
+        with open(path, "wb") as f:
+            f.write(user_cookies)
+        os.chmod(path, 0o600)
+        return path
     raw = os.getenv("COOKIES_TXT") or ""
     b64 = os.getenv("COOKIES_B64") or os.getenv("YT_COOKIES_BASE64") or ""
     if b64 and not raw:
@@ -85,7 +117,7 @@ def _cookies_file(output_dir: str):
     return path
 
 
-def _base_opts(url, quality, output_dir):
+def _base_opts(url, quality, output_dir, user_cookies=None):
     is_audio = quality == "audio"
     if is_audio:
         fmt = "bestaudio[ext=m4a]/bestaudio/best"
@@ -110,7 +142,7 @@ def _base_opts(url, quality, output_dir):
         opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]
     else:
         opts["merge_output_format"] = "mp4"
-    ck = _cookies_file(output_dir)
+    ck = _cookies_file(output_dir, user_cookies)
     if ck:
         opts["cookiefile"] = ck
     ffmpeg_path = os.getenv("FFMPEG_PATH")
@@ -119,7 +151,7 @@ def _base_opts(url, quality, output_dir):
     return opts
 
 
-def download_media_sync(url: str, quality: str, output_dir: str) -> tuple[str, str, bool]:
+def download_media_sync(url: str, quality: str, output_dir: str, user_cookies: bytes | None = None) -> tuple[str, str, bool]:
     """Retry alag YouTube player clients se; Instagram/generic fallback format se."""
     is_audio = quality == "audio"
     is_yt = bool(re.search(r"(youtube\.com|youtu\.be)", url, re.I))
@@ -130,7 +162,7 @@ def download_media_sync(url: str, quality: str, output_dir: str) -> tuple[str, s
     for i, client_name in enumerate(clients):
         attempt_dir = os.path.join(output_dir, f"try{i}")
         os.makedirs(attempt_dir, exist_ok=True)
-        opts = _base_opts(url, quality, attempt_dir)
+        opts = _base_opts(url, quality, attempt_dir, user_cookies)
         if client_name:
             yt_args = {"player_client": [client_name]}
             if po:
@@ -171,7 +203,7 @@ def download_media_sync(url: str, quality: str, output_dir: str) -> tuple[str, s
 def friendly_error(e: Exception) -> str:
     m = str(e).lower()
     if "sign in to confirm" in m or "not a bot" in m:
-        return "❌ YouTube ne server ko bot samajh kar roka hai. Thodi der baad phir try karo, ya dusri quality chuno. Agar baar-baar ho to admin ko cookies lagane padenge."
+        return "❌ YouTube ne server ko bot samajh kar roka hai. Apni cookies.txt file yahan bhejo, phir link bhej kar download karo. Cookies download ke baad delete ho jayegi."
     if "no video formats" in m:
         return "❌ Is link me video nahi mila. Ye photo/carousel post ho sakta hai, ya login chahiye. Public reel/video ka link bhejo."
     if "private" in m or "login" in m:
@@ -194,12 +226,47 @@ def quality_buttons():
 async def start_handler(event: events.NewMessage.Event) -> None:
     await event.respond(
         "नमस्ते! मुझे **YouTube, Instagram** या किसी भी सपोर्टेड प्लेटफॉर्म का लिंक भेजें।\n\n"
-        "आप **4K (2160p), 1080p, 720p** या **MP3 ऑडियो** में **2 GB तक** की फाइल डाउनलोड कर सकते हैं।"
+        "आप **4K (2160p), 1080p, 720p** या **MP3 ऑडियो** में **2 GB तक** की फाइल डाउनलोड कर सकते हैं।\n\n"
+        "अगर YouTube login मांगे तो अपनी **cookies.txt** फाइल यहाँ भेजें, फिर लिंक भेजें। "
+        "Cookies सिर्फ आपके download में लगेगी और download के बाद delete हो जाएगी।"
+    )
+
+
+@client.on(events.NewMessage(pattern=r"^/cookies$"))
+async def cookies_help(event: events.NewMessage.Event) -> None:
+    await event.respond(
+        "अपनी **cookies.txt** (Netscape format) फाइल यहाँ document के रूप में भेजें, फिर वीडियो लिंक भेजकर quality चुनें।\n"
+        "Cookies सिर्फ आपके download में इस्तेमाल होगी, किसी और को नहीं दी जाएगी, और download के बाद delete हो जाएगी।\n"
+        "⚠️ Cookies password जैसी होती है — अपनी cookies किसी और को कभी न भेजें।"
+    )
+
+
+@client.on(events.NewMessage(func=lambda e: bool(e.document)))
+async def cookies_document(event: events.NewMessage.Event) -> None:
+    name = ""
+    for attr in event.document.attributes:
+        name = getattr(attr, "file_name", "") or name
+    if not name.lower().endswith(".txt"):
+        await event.respond("❌ सिर्फ **cookies.txt** फाइल भेजें।")
+        return
+    if event.document.size > MAX_COOKIES_BYTES:
+        await event.respond("❌ फाइल बहुत बड़ी है, सही cookies.txt भेजें।")
+        return
+    data = await event.download_media(file=bytes)
+    if not data or not _valid_netscape_cookies(data):
+        await event.respond("❌ ये सही Netscape cookies.txt नहीं है। Cookie Editor से Export → Netscape करके भेजें।")
+        return
+    USER_COOKIES[event.sender_id] = data
+    await event.respond(
+        "✅ Cookies मिल गईं। अब वीडियो लिंक भेजें और quality चुनें।\n"
+        "Download के बाद आपकी cookies delete कर दी जाएंगी।"
     )
 
 
 @client.on(events.NewMessage)
 async def url_handler(event: events.NewMessage.Event) -> None:
+    if event.document:
+        return
     if not event.raw_text or event.raw_text.startswith("/"):
         return
     m = re.search(r"https?://\S+", event.raw_text)
@@ -230,9 +297,14 @@ async def quality_callback(event: events.CallbackQuery.Event) -> None:
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         try:
-            file_path, title, is_audio = await asyncio.to_thread(
-                download_media_sync, url, quality, tmp_dir
-            )
+            user_cookies = USER_COOKIES.get(event.sender_id)
+            try:
+                file_path, title, is_audio = await asyncio.to_thread(
+                    download_media_sync, url, quality, tmp_dir, user_cookies
+                )
+            finally:
+                # Download ke baad user ki cookies memory se delete
+                USER_COOKIES.pop(event.sender_id, None)
 
             if not os.path.exists(file_path):
                 await event.edit("❌ फाइल डाउनलोड नहीं हो सकी।")
