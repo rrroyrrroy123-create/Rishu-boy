@@ -3,228 +3,124 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rishu Retro FM — Purane Gaane, Nayi Feeling | Non-Stop Retro Music</title>
-<meta name="description" content="Rishu Retro FM — Golden Era Old Bollywood, 90s hits, Salon Special jukebox, Punjabi classics aur Chill Lo-fi. Ek click me non-stop retro music, bilkul free.">
-<meta property="og:title" content="Rishu Retro FM — Purane Gaane, Nayi Feeling">
-<meta property="og:description" content="Non-stop retro music: Old Bollywood, 90s, Punjabi, Lo-fi. Play dabao, gaane chalte rahenge.">
-<meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='48' fill='%23111'/%3E%3Ccircle cx='50' cy='50' r='20' fill='%23f5c542'/%3E%3Ccircle cx='50' cy='50' r='5' fill='%23111'/%3E%3C/svg%3E">
+<title>Rishu Retro FM — Purane Gaane, Nayi Feeling</title>
+<meta name="description" content="Rishu Retro FM — ek click me non-stop purane gaane. Golden Era, 90s, Salon, Punjabi, Lo-fi. Bilkul free.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='48' fill='%23111'/%3E%3Ccircle cx='50' cy='50' r='20' fill='%23f5c542'/%3E%3C/svg%3E">
 <style>
-*{box-sizing:border-box;margin:0;padding:0}
-:root{--bg:#140d05;--bg2:#1e1307;--card:#261a09;--line:#6b4c14;--gold:#f5c542;--gold2:#d9a521;--cream:#fff3d6;--muted:#c9a86a;--dim:#9a7d45;--red:#c0392b}
-html{scroll-behavior:smooth}
-body{font-family:Georgia,'Times New Roman',serif;background:radial-gradient(1100px 650px at 50% -10%,#4a2f0d,var(--bg) 65%);color:var(--cream);min-height:100vh}
-a{color:var(--gold);text-decoration:none}
-.wrap{max-width:1060px;margin:0 auto;padding:0 18px}
-header{position:sticky;top:0;z-index:20;background:rgba(20,13,5,.88);backdrop-filter:blur(8px);border-bottom:1px solid rgba(245,197,66,.25)}
-.nav{display:flex;align-items:center;justify-content:space-between;padding:13px 0;gap:14px;flex-wrap:wrap}
-.logo{display:flex;align-items:center;gap:11px;font-size:21px;font-weight:bold;color:var(--gold);letter-spacing:.5px}
-.logo .disc{width:38px;height:38px;border-radius:50%;background:repeating-radial-gradient(circle,#111 0 2px,#222 2px 4px);border:2px solid #000;position:relative;flex:none}
-.logo .disc::after{content:"";position:absolute;inset:12px;border-radius:50%;background:var(--gold)}
-.logo small{display:block;font-size:10px;letter-spacing:3px;color:var(--muted);font-weight:normal}
-.menu{display:flex;gap:20px;font-size:15px;flex-wrap:wrap}
-.menu a{color:var(--cream)}
-.menu a:hover{color:var(--gold)}
-.live{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--gold);color:var(--gold);padding:6px 13px;border-radius:999px;font-size:12px;letter-spacing:2px;text-transform:uppercase}
-.live i{width:8px;height:8px;border-radius:50%;background:#e74c3c;animation:pulse 1.4s infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
-.hero{text-align:center;padding:52px 0 8px}
-.badge{display:inline-block;letter-spacing:4px;font-size:12px;color:var(--gold);border:1px solid var(--gold);padding:7px 16px;border-radius:999px;text-transform:uppercase}
-h1{font-size:clamp(42px,8vw,76px);margin:18px 0 8px;color:var(--gold);text-shadow:0 3px 0 #7a5410;line-height:1.05}
-.tag{color:var(--muted);font-style:italic;font-size:clamp(16px,2.6vw,20px);max-width:680px;margin:0 auto;line-height:1.55}
-.stats{display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin:30px 0 6px}
-.stat{background:rgba(38,26,9,.75);border:1px solid var(--line);border-radius:16px;padding:14px 24px;min-width:140px}
-.stat b{display:block;font-size:26px;color:var(--gold)}
-.stat span{font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--muted)}
-section{padding:38px 0 6px}
-h2{font-size:clamp(27px,4.5vw,38px);color:var(--gold);text-align:center;margin-bottom:8px}
-.sub{text-align:center;color:var(--muted);max-width:640px;margin:0 auto 26px;line-height:1.6}
-.player-card{background:linear-gradient(160deg,#2e1f0b,var(--card));border:2px solid var(--line);border-radius:26px;padding:30px 24px;max-width:620px;margin:0 auto;box-shadow:0 24px 60px rgba(0,0,0,.55);text-align:center}
-.vinyl{width:196px;height:196px;margin:2px auto 16px;border-radius:50%;background:repeating-radial-gradient(circle,#111 0 3px,#1d1d1d 3px 6px);border:6px solid #000;position:relative;box-shadow:0 14px 34px rgba(0,0,0,.6)}
-.vinyl::after{content:"RISHU\A RETRO FM";white-space:pre;position:absolute;inset:60px;border-radius:50%;background:var(--gold);color:#3a2703;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:bold;letter-spacing:1px;text-align:center}
-.spin{animation:spin 3.2s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-#catLabel{color:var(--muted);font-size:13px;letter-spacing:2px;text-transform:uppercase;margin-bottom:6px}
-#now{font-size:19px;min-height:50px;line-height:1.35}
-.eq{display:flex;gap:4px;justify-content:center;height:26px;align-items:flex-end;margin:10px 0 4px}
-.eq i{width:6px;background:var(--gold);height:6px;border-radius:3px}
-.playing .eq i{animation:eq .7s ease-in-out infinite alternate}
-.eq i:nth-child(2){animation-delay:.15s}.eq i:nth-child(3){animation-delay:.3s}.eq i:nth-child(4){animation-delay:.1s}.eq i:nth-child(5){animation-delay:.4s}.eq i:nth-child(6){animation-delay:.25s}.eq i:nth-child(7){animation-delay:.05s}
-@keyframes eq{from{height:5px}to{height:26px}}
-.controls{display:flex;align-items:center;justify-content:center;gap:16px;margin:14px 0 6px}
-.btn{background:#3a2703;color:var(--cream);border:2px solid var(--gold);width:54px;height:54px;border-radius:50%;font-size:20px;cursor:pointer;font-family:inherit}
-.btn:hover{background:#4a3206}
-.btn:active{transform:scale(.94)}
-#playBtn{width:94px;height:94px;font-size:38px;background:var(--red);border-color:var(--gold);box-shadow:0 10px 30px rgba(192,57,43,.5)}
-.small{width:44px;height:44px;font-size:16px}
-.small.on{background:var(--gold);color:#3a2703}
-.vol{display:flex;align-items:center;gap:10px;justify-content:center;margin-top:14px;color:var(--muted)}
-input[type=range]{accent-color:var(--gold);width:160px}
-#playerWrap{margin-top:18px;border-radius:14px;overflow:hidden;border:1px solid var(--line);aspect-ratio:16/9;background:#000}
-#playerWrap iframe{width:100%;height:100%}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px}
-.cat-card{background:linear-gradient(165deg,#2b1d0a,var(--bg2));border:1.5px solid var(--line);border-radius:20px;padding:22px 18px;cursor:pointer;text-align:left;color:var(--cream);font-family:inherit;transition:transform .15s,border-color .15s}
-.cat-card:hover{transform:translateY(-3px);border-color:var(--gold2)}
-.cat-card.on{border-color:var(--gold);background:linear-gradient(165deg,#4a3206,#2b1d0a);box-shadow:0 12px 30px rgba(0,0,0,.45)}
-.cat-card .icon{font-size:30px;display:block;margin-bottom:10px}
-.cat-card h3{color:var(--gold);font-size:19px;margin-bottom:3px}
-.cat-card .sub2{font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--muted);margin-bottom:9px}
-.cat-card p{color:#e8d5a8;font-size:14.5px;line-height:1.55}
-.cat-card .go{display:inline-block;margin-top:13px;font-size:13px;color:var(--gold);letter-spacing:1px}
-.feat{background:rgba(38,26,9,.65);border:1px solid var(--line);border-radius:18px;padding:22px 18px}
-.feat .icon{font-size:27px;display:block;margin-bottom:9px}
-.feat h3{color:var(--gold);font-size:17px;margin-bottom:6px}
-.feat p{color:#e8d5a8;font-size:14.5px;line-height:1.55}
-.about{max-width:780px;margin:0 auto;background:rgba(38,26,9,.65);border:1px solid var(--line);border-radius:22px;padding:30px 28px;line-height:1.75;color:#f2e2ba;font-size:16.5px}
-.about p+p{margin-top:13px}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;max-width:860px;margin:0 auto}
-.step{text-align:center;padding:8px 10px}
-.step b{display:inline-flex;width:46px;height:46px;border-radius:50%;background:var(--gold);color:#3a2703;align-items:center;justify-content:center;font-size:20px;margin-bottom:11px}
-.step h3{color:var(--gold);margin-bottom:6px;font-size:17px}
-.step p{color:#e8d5a8;font-size:14.5px;line-height:1.55}
-.faq{max-width:780px;margin:0 auto}
-details{background:rgba(38,26,9,.65);border:1px solid var(--line);border-radius:16px;padding:17px 20px;margin-bottom:12px}
-summary{cursor:pointer;color:var(--gold);font-size:16.5px}
-details p{margin-top:10px;color:#e8d5a8;line-height:1.6;font-size:15px}
-.cta{text-align:center;background:linear-gradient(160deg,#4a3206,#261a09);border:2px solid var(--gold2);border-radius:24px;padding:34px 24px;max-width:780px;margin:0 auto}
-.cta h2{margin-bottom:10px}
-.cta p{color:#f2e2ba;line-height:1.65;max-width:560px;margin:0 auto 20px}
-.cta .btns{display:flex;gap:13px;justify-content:center;flex-wrap:wrap}
-.cta a{display:inline-block;padding:13px 26px;border-radius:999px;font-size:16px;border:2px solid var(--gold)}
-.cta a.main{background:var(--gold);color:#3a2703;font-weight:bold}
-footer{border-top:1px solid rgba(245,197,66,.25);margin-top:52px;padding:28px 0 36px;text-align:center;color:var(--dim);font-size:14px;line-height:1.8}
-footer .flinks a{margin:0 10px}
-.note{max-width:720px;margin:14px auto 0;font-size:12.5px;line-height:1.65}
-@media(max-width:560px){.menu{display:none}.player-card{padding:24px 16px}.stat{min-width:108px;padding:12px 16px}}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+:root{--gold:#f5c542;--cream:#fff3d6;--muted:#c9a86a;--red:#e23b2e;--pink:#ff4d8d}
+body{font-family:Georgia,'Times New Roman',serif;color:var(--cream);min-height:100dvh;overflow-x:hidden;
+ background:radial-gradient(900px 600px at 50% -10%,#4a2f0d,#140d05 65%);transition:background .4s}
+body.playing{animation:bgBlink 1s ease-in-out infinite alternate}
+@keyframes bgBlink{from{background:radial-gradient(900px 600px at 50% -10%,#5a3a10,#140d05 65%)}
+ to{background:radial-gradient(1000px 700px at 50% 0%,#7a2a3a,#1a0d14 68%)}}
+.wrap{max-width:560px;margin:0 auto;padding:18px 18px 26px;text-align:center;perspective:1100px}
+.logo{font-size:15px;letter-spacing:4px;color:var(--muted);text-transform:uppercase}
+h1{font-size:clamp(38px,9vw,58px);color:var(--gold);line-height:1.05;margin:8px 0 4px;
+ text-shadow:0 3px 0 #7a5410,0 10px 28px rgba(0,0,0,.6)}
+.tag{color:var(--muted);font-style:italic;font-size:16px}
+.live{display:inline-flex;gap:7px;align-items:center;margin-top:14px;border:1px solid var(--gold);
+ color:var(--gold);padding:5px 14px;border-radius:999px;font-size:11px;letter-spacing:3px;text-transform:uppercase}
+.live i{width:8px;height:8px;border-radius:50%;background:#e74c3c;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.2}}
+/* 3D stage */
+.stage{position:relative;width:min(78vw,340px);aspect-ratio:1;margin:30px auto 8px;transform-style:preserve-3d;transition:transform .25s ease-out}
+.ring{position:absolute;inset:-14px;border-radius:50%;border:3px solid transparent;opacity:0;pointer-events:none}
+body.playing .ring{opacity:1;animation:ringBlink .5s ease-in-out infinite alternate}
+.ring.r2{inset:-30px;border-width:2px;animation-delay:.25s!important}
+@keyframes ringBlink{from{border-color:rgba(245,197,66,.15);box-shadow:0 0 18px rgba(245,197,66,.25);transform:scale(.985)}
+ to{border-color:rgba(255,77,141,.85);box-shadow:0 0 46px rgba(255,77,141,.75),inset 0 0 34px rgba(245,197,66,.45);transform:scale(1.02)}}
+.disc{position:absolute;inset:0;border-radius:50%;transform:translateZ(46px);
+ background:repeating-radial-gradient(circle,#0d0d0d 0 3px,#1e1e1e 3px 6px);
+ border:6px solid #000;box-shadow:0 34px 60px rgba(0,0,0,.75),inset 0 0 40px rgba(255,255,255,.06)}
+.disc::before{content:"";position:absolute;inset:0;border-radius:50%;
+ background:conic-gradient(from 210deg,transparent 0deg,rgba(255,255,255,.20) 24deg,transparent 58deg,transparent 180deg,rgba(255,255,255,.12) 205deg,transparent 240deg)}
+body.playing .disc{animation:spin 3.4s linear infinite,beat .5s ease-in-out infinite alternate}
+@keyframes spin{to{rotate:360deg}}
+@keyframes beat{from{scale:1}to{scale:1.035}}
+.center{position:absolute;inset:31%;border-radius:50%;overflow:hidden;background:var(--gold);
+ border:4px solid #3a2703;transform:translateZ(70px);box-shadow:0 12px 30px rgba(0,0,0,.6)}
+.center iframe{width:100%;height:100%;border:0}
+.center .fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+ color:#3a2703;font-weight:bold;font-size:13px;letter-spacing:1px;text-align:center;pointer-events:none}
+#catLabel{color:var(--muted);font-size:12px;letter-spacing:3px;text-transform:uppercase;margin-top:22px}
+#now{font-size:19px;min-height:48px;line-height:1.35;padding:6px 6px 0}
+.eq{display:flex;gap:5px;justify-content:center;height:30px;align-items:flex-end;margin:6px 0 2px}
+.eq i{width:7px;height:6px;border-radius:4px;background:linear-gradient(var(--pink),var(--gold))}
+body.playing .eq i{animation:eq .45s ease-in-out infinite alternate}
+.eq i:nth-child(2n){animation-delay:.12s}.eq i:nth-child(3n){animation-delay:.24s}.eq i:nth-child(4n){animation-delay:.06s}
+@keyframes eq{from{height:6px;opacity:.55}to{height:30px;opacity:1}}
+.controls{display:flex;align-items:center;justify-content:center;gap:15px;margin:14px 0 4px}
+.btn{background:#3a2703;color:var(--cream);border:2px solid var(--gold);width:54px;height:54px;
+ border-radius:50%;font-size:20px;cursor:pointer;font-family:inherit;box-shadow:0 8px 20px rgba(0,0,0,.5)}
+.btn:active{transform:scale(.93)}
+#playBtn{width:96px;height:96px;font-size:38px;background:var(--red);box-shadow:0 12px 34px rgba(226,59,46,.55)}
+body.playing #playBtn{animation:playBlink .5s ease-in-out infinite alternate}
+@keyframes playBlink{from{box-shadow:0 12px 26px rgba(226,59,46,.45)}to{box-shadow:0 12px 52px rgba(255,77,141,.95)}}
+.small{width:44px;height:44px;font-size:16px}.small.on{background:var(--gold);color:#3a2703}
+.vol{display:flex;gap:10px;justify-content:center;align-items:center;color:var(--muted);margin-top:12px}
+input[type=range]{accent-color:var(--gold);width:150px}
+.pills{display:flex;gap:9px;justify-content:center;flex-wrap:wrap;margin:24px 0 6px}
+.pill{background:rgba(38,26,9,.8);color:var(--cream);border:1.5px solid #6b4c14;border-radius:999px;
+ padding:10px 16px;font-family:inherit;font-size:15px;cursor:pointer}
+.pill.on{background:var(--gold);color:#3a2703;font-weight:bold;border-color:var(--gold);
+ box-shadow:0 8px 24px rgba(245,197,66,.4)}
+footer{margin-top:26px;color:#9a7d45;font-size:13px;line-height:1.9}
+footer a{color:var(--gold);text-decoration:none}
 </style>
 </head>
 <body>
-<header><div class="wrap nav">
-  <div class="logo"><span class="disc"></span><span>Rishu Retro FM<small>PURANE GAANE • NAYI FEELING</small></span></div>
-  <nav class="menu"><a href="#player">Player</a><a href="#categories">Categories</a><a href="#features">Features</a><a href="#about">About</a><a href="#faq">FAQ</a></nav>
-  <span class="live"><i></i> Non-Stop</span>
-</div></header>
-
 <main class="wrap">
-  <div class="hero">
-    <span class="badge">★ Non-Stop Retro Music ★</span>
-    <h1>Rishu Retro FM</h1>
-    <p class="tag">Purane dino ki yaadein, wahi magic, bina rukawat ke — ek non-stop retro music safar, salon wali vibe ke saath.</p>
-    <div class="stats">
-      <div class="stat"><b>5</b><span>Categories</span></div>
-      <div class="stat"><b>24×7</b><span>Non-Stop</span></div>
-      <div class="stat"><b>₹0</b><span>Bilkul Free</span></div>
-      <div class="stat"><b>1 Click</b><span>Play Karo</span></div>
-    </div>
+  <div class="logo">★ Non-Stop Retro Music ★</div>
+  <h1>Rishu Retro FM</h1>
+  <p class="tag">Purane gaane, nayi feeling 🎶</p>
+  <span class="live"><i></i> Live • Free</span>
+
+  <div class="stage" id="stage">
+    <div class="ring"></div><div class="ring r2"></div>
+    <div class="disc"></div>
+    <div class="center"><div class="fallback">RISHU<br>RETRO FM</div><div id="player"></div></div>
   </div>
 
-  <section id="player">
-    <div class="player-card" id="card">
-      <div class="vinyl" id="vinyl"></div>
-      <div id="catLabel">Golden Era — Old Bollywood</div>
-      <div id="now">Play dabao, gaane shuru 🎶</div>
-      <div class="eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <div class="controls">
-        <button class="btn small" id="shuffleBtn" title="Shuffle — gaane random order me">🔀</button>
-        <button class="btn" id="prevBtn" title="Pichhla gaana">⏮</button>
-        <button class="btn" id="playBtn" title="Play / Pause">▶</button>
-        <button class="btn" id="nextBtn" title="Agla gaana">⏭</button>
-        <button class="btn small" id="loopBtn" title="Loop — list repeat">🔁</button>
-      </div>
-      <div class="vol">🔊 <input type="range" id="vol" min="0" max="100" value="80" title="Volume"></div>
-      <div id="playerWrap"><div id="player"></div></div>
-    </div>
-  </section>
+  <div id="catLabel">Golden Era — Old Bollywood</div>
+  <div id="now">Play dabao, gaane shuru 🎶</div>
+  <div class="eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
 
-  <section id="categories">
-    <h2>🎵 Apni Category Chuno</h2>
-    <p class="sub">Har mood ke liye alag jukebox. Category par click karo — gaane turant usi style me bajne lagenge, ek ke baad ek, bina ruke.</p>
-    <div class="grid" id="cats"></div>
-  </section>
+  <div class="controls">
+    <button class="btn small" id="shuffleBtn" title="Shuffle">🔀</button>
+    <button class="btn" id="prevBtn" title="Pichhla">⏮</button>
+    <button class="btn" id="playBtn" title="Play / Pause">▶</button>
+    <button class="btn" id="nextBtn" title="Agla">⏭</button>
+    <button class="btn small" id="loopBtn" title="Loop">🔁</button>
+  </div>
+  <div class="vol">🔊 <input type="range" id="vol" min="0" max="100" value="80"></div>
 
-  <section id="features">
-    <h2>✨ Khaas Baatein</h2>
-    <p class="sub">Purana radio, naye controls — bina koi app download kiye, seedha browser me.</p>
-    <div class="grid">
-      <div class="feat"><span class="icon">📻</span><h3>Non-Stop Streaming</h3><p>Bina interruption ke ghanto purana sangeet suno — list kabhi khatam nahi hoti.</p></div>
-      <div class="feat"><span class="icon">🔀</span><h3>Shuffle Mode</h3><p>Har baar naya gaana, bina boring repetition ke. Ek click me random order on karo.</p></div>
-      <div class="feat"><span class="icon">🔁</span><h3>Loop</h3><p>Apni pasandeeda list ko baar-baar repeat par lagao aur mood banaye rakho.</p></div>
-      <div class="feat"><span class="icon">⏭️</span><h3>Auto-Next</h3><p>Ek gaana khatam hote hi agla classic khud shuru — haath lagane ki zaroorat nahi.</p></div>
-      <div class="feat"><span class="icon">🔊</span><h3>Volume Control</h3><p>Apne comfort ke hisaab se awaaz kam-zyada karo, seedha player se.</p></div>
-      <div class="feat"><span class="icon">🆓</span><h3>100% Free</h3><p>Koi subscription nahi, koi charge nahi. Unlimited music, bilkul free.</p></div>
-    </div>
-  </section>
+  <div class="pills" id="cats"></div>
 
-  <section>
-    <h2>🎧 Kaise Chalayein?</h2>
-    <p class="sub">Bas teen step — phir gaane apne aap chalte rahenge.</p>
-    <div class="steps">
-      <div class="step"><b>1</b><h3>Category Chuno</h3><p>Golden Era, 90s, Salon, Punjabi ya Lo-fi — jo mood ho, wahi chuno.</p></div>
-      <div class="step"><b>2</b><h3>Play Dabao</h3><p>Bada laal play button dabate hi pehla gaana shuru ho jayega.</p></div>
-      <div class="step"><b>3</b><h3>Aaram Se Suno</h3><p>Gaane ek ke baad ek auto chalte rahenge. Shuffle ya loop bhi laga sakte ho.</p></div>
-    </div>
-  </section>
-
-  <section id="about">
-    <h2>📀 Rishu Retro FM Ke Baare Me</h2>
-    <p class="sub">Purane sangeet ka jaadu, aaj ke daur me.</p>
-    <div class="about">
-      <p><strong>Rishu Retro FM</strong> aapka apna non-stop music destination hai, jahan purane sangeet ka jaadu aaj ke daur me zinda hota hai. Chahe aapko 90s ka romance chahiye ya 50s–70s ka golden era, har mood ke liye yahan curated jukebox ready hai.</p>
-      <p>Ye website un palon ke liye bani hai jab salon ki kursi par baithe purane gaane sunna ek alag hi sukoon deta tha — wahi feeling, ab aapke phone aur computer par, kahin bhi, kabhi bhi.</p>
-      <p>Gaane YouTube ki public playlists se stream hote hain, isliye list kabhi khatam nahi hoti aur hamesha kuch naya sunne ko milta hai. Koi app nahi, koi subscription nahi — bas play dabao aur safar shuru.</p>
-    </div>
-  </section>
-
-  <section id="faq">
-    <h2>❓ Aksar Poochhe Jaane Wale Sawaal</h2>
-    <p class="sub">Kuch aur jaanna ho to neeche dekho.</p>
-    <div class="faq">
-      <details><summary>Kya Rishu Retro FM bilkul free hai?</summary><p>Haan, ye 100% free hai. Bina kisi subscription ya charge ke unlimited music sun sakte ho.</p></details>
-      <details><summary>Kya yahan non-stop music chalta hai?</summary><p>Bilkul. Ek baar play dabane ke baad gaane ek ke baad ek auto chalte rehte hain — list khatam hi nahi hoti.</p></details>
-      <details><summary>Kya main shuffle ya loop kar sakta hoon?</summary><p>Haan, player me shuffle, loop, next, previous aur volume — saare modern controls milte hain.</p></details>
-      <details><summary>Yahan kis tarah ka music milta hai?</summary><p>Golden Era Old Bollywood, 90s hits, Salon Special jukebox, Punjabi classics aur Chill Lo-fi — paanch categories, har mood ke liye.</p></details>
-      <details><summary>Gaane kahan se aate hain?</summary><p>Gaane YouTube ki public playlists se official embed ke through stream hote hain. Isliye kabhi-kabhi YouTube ki taraf se chhota ad bhi aa sakta hai.</p></details>
-    </div>
-  </section>
-
-  <section>
-    <div class="cta">
-      <h2>🛍️ OTT MARKET Bhi Dekho</h2>
-      <p>Netflix, Prime Video, Hotstar, Spotify aur YouTube Premium ke saste plans — Roy ke OTT MARKET par. Offers aur updates ke liye Telegram channel join karo.</p>
-      <div class="btns">
-        <a class="main" href="https://ott-market-store.onrender.com" target="_blank" rel="noopener">OTT MARKET Website</a>
-        <a href="https://t.me/rishudark" target="_blank" rel="noopener">Telegram Channel</a>
-      </div>
-    </div>
-  </section>
+  <footer>
+    <a href="https://ott-market-store.onrender.com" target="_blank" rel="noopener">🛍️ OTT MARKET</a> •
+    <a href="https://t.me/rishudark" target="_blank" rel="noopener">Telegram</a><br>
+    Gaane YouTube se stream hote hain • Made with ❤️ by Roy
+  </footer>
 </main>
-
-<footer><div class="wrap">
-  <div class="flinks"><a href="#player">Player</a><a href="#categories">Categories</a><a href="#about">About</a><a href="#faq">FAQ</a></div>
-  <div><strong>Rishu Retro FM</strong> • Purane Gaane, Nayi Feeling • Made with ❤️ by Roy</div>
-  <p class="note">Gaane YouTube ki public playlists se official embed dwara stream hote hain; saare gaano ke adhikaar unke asal maliko ke paas hain. Ye website sirf sunne ki suvidha ke liye hai.</p>
-</div></footer>
-
 <script>
 const CATS=[
- {name:"Golden Era",sub:"Old Bollywood",icon:"👑",desc:"Kishore, Lata aur Rafi ke wo sunehre geet jo dil ko chhu lein.",list:"PL0CaUqi81mPlQeSCgy5wvNHLRkHV0ZkLe"},
- {name:"90s Ka Jalwa",sub:"90s Hits",icon:"💿",desc:"Kumar Sanu, Alka Yagnik aur 90s ki romantic aur peppy beats ka magic.",list:"PL1vTfRf5ADRk8xx8h_Y0ejFu8X0roSwQj"},
- {name:"Salon Special",sub:"Jukebox Mix",icon:"💈",desc:"Haircut ke waqt ya aaram karte hue sunne wale evergreen classic tracks.",list:"PLGow-GXBzaaMvrEgo57_ycu5Dp7F3olVZ"},
- {name:"Pindan Di Beat",sub:"Punjabi Classics",icon:"🌾",desc:"Pind ki mitti ki khushboo aur purane folk-bhangra geeto ka dhamaka.",list:"PLLmSHIEp0NOlK-EwTsuBcxQQrvIEyeiak"},
- {name:"Chill & Chop",sub:"Lo-fi",icon:"🌙",desc:"Retro melodies ka modern chill aur relaxing lo-fi fusion.",list:"PLOzDu-MXXLlgKMA3S2FXY_XVyDrukc0si"}
+ {name:"👑 Golden Era",sub:"Old Bollywood",list:"PL0CaUqi81mPlQeSCgy5wvNHLRkHV0ZkLe"},
+ {name:"💿 90s Hits",sub:"90s Ka Jalwa",list:"PL1vTfRf5ADRk8xx8h_Y0ejFu8X0roSwQj"},
+ {name:"💈 Salon",sub:"Salon Special",list:"PLGow-GXBzaaMvrEgo57_ycu5Dp7F3olVZ"},
+ {name:"🌾 Punjabi",sub:"Pindan Di Beat",list:"PLLmSHIEp0NOlK-EwTsuBcxQQrvIEyeiak"},
+ {name:"🌙 Lo-fi",sub:"Chill & Chop",list:"PLOzDu-MXXLlgKMA3S2FXY_XVyDrukc0si"}
 ];
 let player,ready=false,playing=false,cur=0,shuffle=false,loop=false,started=false;
 const $=id=>document.getElementById(id);
 CATS.forEach((c,i)=>{
-  const b=document.createElement("button");b.className="cat-card"+(i===0?" on":"");
-  b.innerHTML='<span class="icon">'+c.icon+'</span><h3>'+c.name+'</h3><div class="sub2">'+c.sub+'</div><p>'+c.desc+'</p><span class="go">▶ YE CATEGORY BAJAO</span>';
-  b.onclick=()=>{selectCat(i,true);document.getElementById("player").scrollIntoView({behavior:"smooth"});};
-  $("cats").appendChild(b);
+  const b=document.createElement("button");b.className="pill"+(i===0?" on":"");b.textContent=c.name;
+  b.onclick=()=>selectCat(i,true);$("cats").appendChild(b);
 });
 function selectCat(i,autoplay){
   cur=i;
-  document.querySelectorAll(".cat-card").forEach((el,j)=>el.classList.toggle("on",j===i));
-  $("catLabel").textContent=CATS[i].name+" — "+CATS[i].sub;
+  document.querySelectorAll(".pill").forEach((el,j)=>el.classList.toggle("on",j===i));
+  $("catLabel").textContent=CATS[i].sub;
   if(ready){
     if(autoplay){player.loadPlaylist({list:CATS[i].list,listType:"playlist",index:0});started=true;}
     else player.cuePlaylist({list:CATS[i].list,listType:"playlist",index:0});
@@ -236,27 +132,34 @@ function onYouTubeIframeAPIReady(){
   player=new YT.Player("player",{width:"100%",height:"100%",
     playerVars:{listType:"playlist",list:CATS[0].list,rel:0,playsinline:1},
     events:{
-      onReady:e=>{ready=true;player.setVolume(80);},
+      onReady:()=>{ready=true;player.setVolume(80);},
       onStateChange:e=>{
         playing=e.data===YT.PlayerState.PLAYING;
         $("playBtn").textContent=playing?"⏸":"▶";
-        $("vinyl").classList.toggle("spin",playing);
-        $("card").classList.toggle("playing",playing);
+        document.body.classList.toggle("playing",playing);
         if(playing){started=true;const d=player.getVideoData();if(d&&d.title)$("now").textContent=d.title;}
       },
-      onError:()=>{setTimeout(()=>{if(player)player.nextVideo();},800);}
+      onError:()=>setTimeout(()=>{if(player)player.nextVideo();},800)
     }});
 }
-$("playBtn").onclick=()=>{
-  if(!ready)return;
+$("playBtn").onclick=()=>{if(!ready)return;
   if(playing)player.pauseVideo();
-  else{if(!started){player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});started=true;}else player.playVideo();}
-};
+  else{if(!started){player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});started=true;}else player.playVideo();}};
 $("nextBtn").onclick=()=>{if(ready){started=true;player.nextVideo();}};
 $("prevBtn").onclick=()=>{if(ready)player.previousVideo();};
 $("shuffleBtn").onclick=e=>{shuffle=!shuffle;e.currentTarget.classList.toggle("on",shuffle);if(ready)player.setShuffle(shuffle);};
 $("loopBtn").onclick=e=>{loop=!loop;e.currentTarget.classList.toggle("on",loop);if(ready)player.setLoop(loop);};
 $("vol").oninput=e=>{if(ready)player.setVolume(+e.target.value);};
+/* 3D tilt — mouse / touch */
+const stage=$("stage");
+function tilt(x,y){
+  const r=stage.getBoundingClientRect();
+  const dx=(x-r.left)/r.width-.5, dy=(y-r.top)/r.height-.5;
+  stage.style.transform="rotateY("+(dx*22)+"deg) rotateX("+(-dy*22)+"deg)";
+}
+addEventListener("mousemove",e=>tilt(e.clientX,e.clientY));
+addEventListener("touchmove",e=>{if(e.touches[0])tilt(e.touches[0].clientX,e.touches[0].clientY);},{passive:true});
+addEventListener("mouseleave",()=>stage.style.transform="");
 </script>
 </body>
 </html>
