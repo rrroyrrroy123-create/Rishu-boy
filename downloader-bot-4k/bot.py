@@ -35,7 +35,7 @@ API_ID = config.get("api_id") or os.getenv("API_ID")
 API_HASH = config.get("api_hash") or os.getenv("API_HASH")
 BOT_TOKEN = config.get("bot_token") or os.getenv("BOT_TOKEN")
 
-# --- Health + Rishu Retro FM server (free hosting ke liye) ---
+# --- Health + DJ Boy server (free hosting ke liye) ---
 BOT_READY = False
 
 # Retro FM: live viewers + chat + song search + AI (sab memory me, free hosting)
@@ -203,7 +203,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         qs = urllib.parse.parse_qs(parsed.query)
-        if path in ("/", "/retro"):
+        if path in ("/", "/retro", "/djboy"):
             retro = Path(__file__).parent / "retro.html"
             if retro.exists():
                 body = retro.read_bytes()
@@ -336,7 +336,7 @@ def _retro_backup_loop():
             boundary = "----retro" + secrets.token_hex(8)
             payload = (
                 f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nRishu Retro FM data backup\r\n"
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nDJ Boy data backup\r\n"
                 f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"retro-backup.json\"\r\n"
                 f"Content-Type: application/json\r\n\r\n{blob}\r\n--{boundary}--\r\n"
             ).encode()

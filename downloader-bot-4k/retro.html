@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rishu Retro FM — Purane Gaane, Nayi Feeling</title>
-<meta name="description" content="Rishu Retro FM — ek click me non-stop purane gaane. Golden Era, 90s, Salon, Punjabi, Lo-fi. Bilkul free.">
+<title>DJ Boy — Non-Stop Gaane, Liquid Glass Style</title>
+<meta name="description" content="DJ Boy — ek click me non-stop gaane. Golden Era, 90s, Salon, Punjabi, Lo-fi, custom room aur live chat. Bilkul free.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='48' fill='%23111'/%3E%3Ccircle cx='50' cy='50' r='20' fill='%23f5c542'/%3E%3C/svg%3E">
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
@@ -114,21 +114,74 @@ body.mp4 .stage{width:min(92vw,430px)}
 .roomCodeInput{text-transform:uppercase;text-align:center;font-size:22px!important;letter-spacing:6px;font-weight:bold}
 .aiToggle{display:flex;gap:10px;align-items:center;justify-content:center;margin-top:12px;font-size:16px;cursor:pointer}
 .aiToggle input{width:24px;height:24px;accent-color:var(--gold)}
+
+/* ===== DJ Boy Liquid Glass (Apple style) + 3 pages ===== */
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;
+ background:radial-gradient(700px 500px at 15% 0%,rgba(255,77,141,.55),transparent 60%),
+ radial-gradient(800px 600px at 90% 10%,rgba(64,156,255,.5),transparent 60%),
+ radial-gradient(900px 700px at 50% 110%,rgba(245,197,66,.45),transparent 60%),#0b0b18;background-attachment:fixed}
+body.playing{animation:none}
+.wrap{padding-bottom:118px}
+.glassIcon{width:84px;height:84px;margin:2px auto 10px;border-radius:26px;display:flex;align-items:center;justify-content:center;
+ background:linear-gradient(145deg,rgba(255,255,255,.38),rgba(255,255,255,.08) 45%,rgba(255,255,255,.2));
+ border:1px solid rgba(255,255,255,.55);backdrop-filter:blur(18px) saturate(180%);-webkit-backdrop-filter:blur(18px) saturate(180%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.8),inset 0 -12px 24px rgba(255,255,255,.12),0 18px 40px rgba(0,0,0,.45)}
+.glassIcon svg{width:58px;height:58px;filter:drop-shadow(0 4px 10px rgba(0,0,0,.35))}
+h1{background:linear-gradient(180deg,#fff,#ffe9a8 55%,#f5c542);-webkit-background-clip:text;background-clip:text;color:transparent;
+ text-shadow:none;letter-spacing:-1px}
+.logo,.tag{color:rgba(255,255,255,.82)}
+.live,.liveCorner,.card,.steps,.pill,.modeBtn,.btn,.chip,.msg,#results li,.row input{
+ background:linear-gradient(145deg,rgba(255,255,255,.22),rgba(255,255,255,.07) 50%,rgba(255,255,255,.14))!important;
+ border:1px solid rgba(255,255,255,.42)!important;color:#fff;
+ backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.65),inset 0 -10px 22px rgba(255,255,255,.06),0 16px 38px rgba(0,0,0,.35)}
+.card{border-radius:28px}.steps{border-radius:22px}
+.pill.on,.modeBtn.on,.btn.small.on{background:linear-gradient(145deg,rgba(255,255,255,.85),rgba(255,215,106,.75))!important;color:#231603!important}
+#playBtn{background:linear-gradient(145deg,rgba(255,255,255,.5),rgba(255,59,48,.85) 45%,rgba(255,45,120,.85))!important;
+ border-color:rgba(255,255,255,.7)!important;box-shadow:inset 0 2px 0 rgba(255,255,255,.8),0 18px 44px rgba(255,45,120,.5)}
+.go,.roomJoin{background:linear-gradient(145deg,#fff2c4,#f5c542)!important;color:#231603!important;
+ box-shadow:inset 0 1px 0 #fff,0 10px 26px rgba(245,197,66,.4)}
+.roomMake{background:linear-gradient(145deg,#ff8a7a,#e23b2e 55%,#ff2d78)!important;color:#fff!important;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 14px 34px rgba(255,45,120,.45)}
+.row input::placeholder{color:rgba(255,255,255,.65)}
+.card h2,#catLabel,#playLabel{color:#ffe9a8}.chatHint,#aiReply{color:rgba(255,255,255,.78)}
+footer{color:rgba(255,255,255,.75)}footer a{color:#ffe9a8}
+.glassNav{position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:100;display:flex;gap:6px;
+ width:min(94vw,520px);padding:8px;border-radius:30px;
+ background:linear-gradient(145deg,rgba(255,255,255,.30),rgba(255,255,255,.10) 50%,rgba(255,255,255,.18));
+ border:1px solid rgba(255,255,255,.55);backdrop-filter:blur(24px) saturate(190%);-webkit-backdrop-filter:blur(24px) saturate(190%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.8),0 22px 50px rgba(0,0,0,.5)}
+.glassNav button{flex:1;border:0;background:transparent;color:#fff;font-family:inherit;font-size:14px;font-weight:700;
+ padding:9px 4px;border-radius:22px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px}
+.glassNav button.on{background:linear-gradient(145deg,rgba(255,255,255,.75),rgba(255,255,255,.28));color:#1b1030;
+ box-shadow:inset 0 1px 0 #fff,0 8px 22px rgba(0,0,0,.3)}
+.navIcon{font-size:21px;line-height:1}
+/* 3 pages: player hamesha upar rehta hai, page badalne/back se gaana nahi rukta */
+body[data-page="1"] .p2,body[data-page="1"] .p3,
+body[data-page="2"] .p1,body[data-page="2"] .p3,
+body[data-page="3"] .p1,body[data-page="3"] .p2{display:none!important}
+body:not([data-page="1"]) .stage{width:min(44vw,180px);margin-top:16px}
+body:not([data-page="1"]) h1{font-size:34px}
+body:not([data-page="1"]) .glassIcon{width:56px;height:56px;border-radius:18px}
+body:not([data-page="1"]) .glassIcon svg{width:40px;height:40px}
+body:not([data-page="1"]) .eq,body:not([data-page="1"]) .vol{display:none}
+body.mp4:not([data-page="1"]) .stage{width:min(80vw,340px)}
 </style>
 </head>
-<body>
+<body data-page="1">
 <div class="liveCorner" title="Abhi kitne log sun rahe hain"><i></i>👁 <b id="liveCornerCount">1</b> LIVE</div>
 <main class="wrap">
-  <div class="logo">★ Non-Stop Retro Music ★</div>
-  <h1>Rishu Retro FM</h1>
+  <div class="glassIcon" aria-hidden="true"><svg viewBox="0 0 64 64"><defs><linearGradient id="djg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#ffd76a"/><stop offset="1" stop-color="#ff4d8d"/></linearGradient></defs><circle cx="32" cy="32" r="21" fill="none" stroke="url(#djg)" stroke-width="5"/><circle cx="32" cy="32" r="6" fill="url(#djg)"/><path d="M42 12v22" stroke="#fff" stroke-width="5" stroke-linecap="round"/><circle cx="37" cy="36" r="6" fill="#fff"/></svg></div>
+  <div class="logo">★ DJ BOY • Non-Stop Music ★</div>
+  <h1>DJ Boy</h1>
   <p class="tag">Purane gaane, nayi feeling 🎶</p>
   <span class="live"><i></i> Live • Bilkul Free</span>
-  <p class="steps">1️⃣ Neeche gaana chuno &nbsp; 2️⃣ Bada <b style="color:#ff6b5e">lal button</b> dabao &nbsp; 3️⃣ Gaana bajega 🎶</p>
+  <p class="steps pageSec p1">1️⃣ Neeche gaana chuno &nbsp; 2️⃣ Bada <b style="color:#ff6b5e">lal button</b> dabao &nbsp; 3️⃣ Gaana bajega 🎶</p>
 
   <div class="stage" id="stage">
     <div class="ring"></div><div class="ring r2"></div>
     <div class="disc"></div>
-    <div class="center"><div class="fallback">RISHU<br>RETRO FM</div><div id="player"></div></div>
+    <div class="center"><div class="fallback">DJ<br>BOY</div><div id="player"></div></div>
   </div>
 
   <div id="catLabel">Golden Era — Old Bollywood</div>
@@ -149,9 +202,9 @@ body.mp4 .stage{width:min(92vw,430px)}
   <div id="playLabel">▶ GAANA CHALAO</div>
   <div class="vol">🔊 <input type="range" id="vol" min="0" max="100" value="80"></div>
 
-  <div class="pills" id="cats"></div>
+  <div class="pills pageSec p1" id="cats"></div>
 
-  <section class="card" id="roomCard">
+  <section class="card pageSec p2" id="roomCard">
     <h2>🏠 Custom Room — Sabke Phone Me Ek Hi Gaana</h2>
     <p class="chatHint" style="text-align:center">Room banao, code doston ko bhejo. Tum gaana chalaoge, sabke phone me wahi gaana ek saath bajega 🎶</p>
     <div id="roomHome">
@@ -170,7 +223,7 @@ body.mp4 .stage{width:min(92vw,430px)}
     </div>
   </section>
 
-  <section class="card">
+  <section class="card pageSec p2">
     <h2>🔍 Apni Choice Ka Gaana Search Karo</h2>
     <div class="row">
       <input id="searchInput" placeholder="Gaana / singer ka naam likho…" maxlength="120">
@@ -179,7 +232,7 @@ body.mp4 .stage{width:min(92vw,430px)}
     <ul id="results"></ul>
   </section>
 
-  <section class="card">
+  <section class="card pageSec p2">
     <h2>✨ AI DJ — Mood Batao, Gaane Main Dhundta Hoon</h2>
     <div class="row">
       <input id="aiInput" placeholder="Jaise: sad purane gaane, romantic 90s…" maxlength="200">
@@ -189,7 +242,7 @@ body.mp4 .stage{width:min(92vw,430px)}
     <p id="aiReply"></p>
   </section>
 
-  <section class="card">
+  <section class="card pageSec p3">
     <h2>💬 Live Chat — Sabke Saath Baat Karo</h2>
     <p class="chatHint" style="text-align:center">Tumhari ID: <b id="myUid" style="color:var(--gold)"></b> • Naam ek baar likho, save rahega ✅</p>
     <div id="chatBox"><p class="chatHint">Pehla message tum bhejo 👋</p></div>
@@ -203,8 +256,13 @@ body.mp4 .stage{width:min(92vw,430px)}
   <footer>
     <a href="https://ott-market-store.onrender.com" target="_blank" rel="noopener">🛍️ OTT MARKET</a> •
     <a href="https://t.me/rishudark" target="_blank" rel="noopener">Telegram</a><br>
-    Gaane YouTube se stream hote hain • Made with ❤️ by Roy
+    Gaane YouTube se stream hote hain • Developer <b>Rishu</b> ❤️
   </footer>
+  <nav class="glassNav" aria-label="DJ Boy pages">
+    <button data-go="1" class="on"><span class="navIcon">🎧</span>Gaana</button>
+    <button data-go="2"><span class="navIcon">🔍</span>Dhundo • Room</button>
+    <button data-go="3"><span class="navIcon">💬</span>Chat</button>
+  </nav>
 </main>
 <script>
 const CATS=[
@@ -215,7 +273,7 @@ const CATS=[
  {name:"🌙 Lo-fi",sub:"Chill & Chop",list:"PLOzDu-MXXLlgKMA3S2FXY_XVyDrukc0si"}
 ];
 let player,ready=false,playing=false,cur=0,shuffle=false,loop=false,started=false;
-let queue=[],queuePos=-1,userPick=false;
+let queue=[],queuePos=-1,userPick=false,playlistMode=false,backNav=false;const backStack=[];let curTrack=null;
 /* Anti-repeat: baje hue gaane yaad rakho, wahi phir aaye to auto-skip */
 const playedIds=[];let lastVideoId="";
 function markPlayed(id){
@@ -234,7 +292,7 @@ function selectCat(i,autoplay){
   document.querySelectorAll(".pill").forEach((el,j)=>el.classList.toggle("on",j===i));
   $("catLabel").textContent=CATS[i].sub;
   if(ready){
-    if(autoplay){player.loadPlaylist({list:CATS[i].list,listType:"playlist",index:0});started=true;}
+    if(autoplay){playlistMode=true;queue=[];queuePos=-1;player.loadPlaylist({list:CATS[i].list,listType:"playlist",index:0});started=true;}
     else player.cuePlaylist({list:CATS[i].list,listType:"playlist",index:0});
     if(shuffle)setTimeout(()=>player.setShuffle(true),600);
   }
@@ -251,12 +309,14 @@ function onYouTubeIframeAPIReady(){
         document.body.classList.toggle("playing",playing);
         if(playing){started=true;const d=player.getVideoData();
           if(d&&d.video_id&&d.video_id!==lastVideoId){
+            if(curTrack&&curTrack.id!==d.video_id&&!backNav){backStack.push(curTrack);if(backStack.length>30)backStack.shift();}
+            curTrack={id:d.video_id,title:d.title||""};
             const wasRepeat=markPlayed(d.video_id);lastVideoId=d.video_id;
-            if(wasRepeat&&!userPick){ /* wahi gaana phir — skip, repeat nahi hoga */
+            if(wasRepeat&&!userPick&&!backNav){ /* wahi gaana phir — skip, repeat nahi hoga */
               $("now").textContent="🔁 Repeat gaana skip kiya, agla laga raha hoon…";
               setTimeout(()=>{if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();},500);
             }
-            userPick=false;
+            userPick=false;backNav=false;
           }
           if(d&&d.title)$("now").textContent=d.title;}
         if(e.data===YT.PlayerState.PLAYING&&roomCode&&isHost&&!applyingRoom){
@@ -267,23 +327,36 @@ function onYouTubeIframeAPIReady(){
           roomApi("pause",{pos:player.getCurrentTime()}).catch(()=>{});
         }
         if(e.data===YT.PlayerState.ENDED){
-          if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);
+          if(loop){player.seekTo(0);player.playVideo();}
+          else if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);
           else if(roomCode&&isHost&&roomAiOn){
             /* AI DJ: usi type ka agla gaana apne aap lagaye, gaana rukega nahi */
             $("aiInput").value=roomMood||"purane romantic gaane";
             doAI();
           }
+          else if(!playlistMode){ /* single gaana khatam — category playlist se non-stop chalao, rukega nahi */
+            playlistMode=true;queue=[];queuePos=-1;
+            player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});
+            if(shuffle)setTimeout(()=>player.setShuffle(true),600);
+          }
         }
       },
-      onError:()=>setTimeout(()=>{if(player)player.nextVideo();},800)
+      onError:()=>setTimeout(()=>{if(!player)return;if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else if(playlistMode)player.nextVideo();else{playlistMode=true;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});}},800)
     }});
 }
 $("playBtn").onclick=()=>{if(!ready)return;
   if(playing)player.pauseVideo();
-  else{if(!started){player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});started=true;}else player.playVideo();}};
+  else{if(!started){playlistMode=true;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});started=true;}else player.playVideo();}};
 $("nextBtn").onclick=()=>{if(!ready)return;started=true;
   if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();};
-$("prevBtn").onclick=()=>{if(ready)player.previousVideo();};
+$("prevBtn").onclick=()=>{if(!ready)return;started=true;
+  try{if(player.getCurrentTime()>4){player.seekTo(0);player.playVideo();return;}}catch(e){}
+  const prev=backStack.pop();
+  if(prev){backNav=true;userPick=true;playlistMode=false;
+    $("now").textContent=prev.title||"Pichhla gaana 🎶";player.loadVideoById(prev.id);return;}
+  if(queue.length&&queuePos>0){playQueue(queuePos-1);return;}
+  userPick=true;backNav=true;player.previousVideo();
+  setTimeout(()=>{try{if(!playing)player.playVideo();}catch(e){}},900);};
 $("shuffleBtn").onclick=e=>{shuffle=!shuffle;e.currentTarget.classList.toggle("on",shuffle);if(ready)player.setShuffle(shuffle);};
 $("loopBtn").onclick=e=>{loop=!loop;e.currentTarget.classList.toggle("on",loop);if(ready)player.setLoop(loop);};
 $("vol").oninput=e=>{if(ready)player.setVolume(+e.target.value);};
@@ -298,7 +371,7 @@ heartbeat();setInterval(heartbeat,10000);
 
 function playQueue(i){
   if(!ready||!queue[i])return;
-  queuePos=i;started=true;userPick=true;
+  queuePos=i;started=true;userPick=true;playlistMode=false;
   document.querySelectorAll("#results li").forEach((el,j)=>el.classList.toggle("on",j===i));
   $("catLabel").textContent="Tumhari Choice";
   $("now").textContent=queue[i].title;
@@ -421,7 +494,7 @@ function applyRoom(room){
   if(isHost||!ready)return;
   if(room.video_id&&room.seq!==roomSeq){
     roomSeq=room.seq;roomVideoId=room.video_id;applyingRoom=true;started=true;
-    queue=room.queue||[];queuePos=queue.findIndex(q=>q.id===room.video_id);
+    playlistMode=false;queue=room.queue||[];queuePos=queue.findIndex(q=>q.id===room.video_id);
     $("catLabel").textContent="🏠 Room "+room.code;
     $("now").textContent=room.title||"Room ka gaana 🎶";
     if(room.playing)player.loadVideoById(room.video_id,Math.max(0,room.pos||0));
@@ -467,9 +540,9 @@ $("roomLeaveBtn").onclick=async()=>{
   $("now").textContent="Room se bahar aa gaye. Apna gaana chalao 🎶";
 };
 $("roomShareBtn").onclick=async()=>{
-  const link=location.origin+"/retro?room="+roomCode;
-  const text="🎶 Mere Rishu Retro FM room me aao, ek saath gaana sunte hain! Code: "+roomCode+"\n"+link;
-  if(navigator.share){try{await navigator.share({title:"Rishu Retro FM Room",text:text,url:link});return;}catch(e){}}
+  const link=location.origin+"/djboy?room="+roomCode;
+  const text="🎶 Mere DJ Boy room me aao, ek saath gaana sunte hain! Code: "+roomCode+"\n"+link;
+  if(navigator.share){try{await navigator.share({title:"DJ Boy Room",text:text,url:link});return;}catch(e){}}
   try{await navigator.clipboard.writeText(text);$("roomShareBtn").textContent="✅ Link Copy Ho Gaya — Doston Ko Bhejo";}
   catch(e){prompt("Ye link copy karke doston ko bhejo:",link);}
 };
@@ -492,6 +565,25 @@ doAI=async function(){roomMood=$("aiInput").value.trim();await _origDoAI();};
 /* Page khulte hi link wala room join karo */
 const urlRoom=new URLSearchParams(location.search).get("room");
 if(urlRoom){$("roomJoinCode").value=urlRoom.toUpperCase();setTimeout(()=>joinRoom(urlRoom),800);}
+
+
+/* --- DJ Boy 3 pages: Gaana / Dhundo-Room / Chat. Back dabane se page badlega, gaana nahi rukega --- */
+const PAGE_HASH={1:"#gaana",2:"#dhundo",3:"#chat"};
+function showPage(n,push){
+  n=[1,2,3].includes(+n)?+n:1;
+  document.body.dataset.page=n;
+  document.querySelectorAll(".glassNav button").forEach(b=>b.classList.toggle("on",+b.dataset.go===n));
+  if(push&&location.hash!==PAGE_HASH[n])history.pushState({page:n},"",PAGE_HASH[n]);
+  window.scrollTo({top:0,behavior:"smooth"});
+}
+document.querySelectorAll(".glassNav button").forEach(b=>b.onclick=()=>showPage(+b.dataset.go,true));
+function pageFromHash(){return location.hash==="#dhundo"?2:location.hash==="#chat"?3:1;}
+history.replaceState({page:pageFromHash()},"",location.pathname+location.search+PAGE_HASH[pageFromHash()]);
+showPage(pageFromHash(),false);
+addEventListener("popstate",e=>{showPage((e.state&&e.state.page)||pageFromHash(),false);
+  /* back ke baad bhi gaana chalta rahe */
+  setTimeout(()=>{try{if(started&&ready&&!playing&&player.getPlayerState()!==YT.PlayerState.PAUSED)player.playVideo();}catch(err){}},400);});
+addEventListener("pageshow",e=>{if(e.persisted&&started&&ready){try{player.playVideo();}catch(err){}}});
 
 /* 3D tilt — mouse / touch */
 const stage=$("stage");
