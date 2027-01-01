@@ -16,5 +16,5 @@ COPY --from=bgutil-build /bgutil/server /opt/bgutil/server
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bot.py .
+COPY bot.py retro.html ./
 CMD ["python", "bot.py"]
