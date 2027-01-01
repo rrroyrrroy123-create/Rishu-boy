@@ -7,8 +7,10 @@ import asyncio
 import logging
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.parse
+import urllib.request
 from dotenv import load_dotenv
 from telethon import TelegramClient, events, Button
 import yt_dlp
@@ -31,13 +33,148 @@ API_ID = config.get("api_id") or os.getenv("API_ID")
 API_HASH = config.get("api_hash") or os.getenv("API_HASH")
 BOT_TOKEN = config.get("bot_token") or os.getenv("BOT_TOKEN")
 
-# --- Health server (free hosting ke liye) ---
+# --- Health + Rishu Retro FM server (free hosting ke liye) ---
 BOT_READY = False
+
+# Retro FM: live viewers + chat + song search + AI (sab memory me, free hosting)
+_RETRO_LOCK = threading.Lock()
+_RETRO_VIEWERS: dict[str, float] = {}
+_RETRO_CHAT: list[dict] = []
+_RETRO_CHAT_SEQ = 0
+_RETRO_CHAT_RATE: dict[str, float] = {}
+_RETRO_SEARCH_CACHE: dict[str, tuple[float, list]] = {}
+
+_MOOD_QUERIES = [
+    (("sad", "dard", "udaas", "rona", "broken"), "sad old bollywood songs hindi kishore kumar"),
+    (("romantic", "love", "pyaar", "pyar"), "90s romantic bollywood hits songs"),
+    (("punjabi", "party", "dance", "bhangra"), "latest punjabi party songs"),
+    (("lofi", "lo-fi", "chill", "relax", "neend", "sleep"), "bollywood lofi mashup chill songs"),
+    (("salon", "retro", "purane", "old", "golden"), "retro hindi old songs audio salon"),
+    (("bhajan", "devotional", "aarti"), "hindi bhajan devotional songs"),
+    (("workout", "gym", "energy"), "bollywood workout energy songs"),
+]
+
+
+def _retro_live_count(viewer_id: str = "") -> int:
+    now = time.time()
+    with _RETRO_LOCK:
+        if viewer_id:
+            _RETRO_VIEWERS[viewer_id[:64]] = now
+        stale = [k for k, v in _RETRO_VIEWERS.items() if now - v > 35]
+        for k in stale:
+            _RETRO_VIEWERS.pop(k, None)
+        if len(_RETRO_VIEWERS) > 5000:
+            _RETRO_VIEWERS.clear()
+        return max(1, len(_RETRO_VIEWERS))
+
+
+def _youtube_search(query: str, limit: int = 8) -> list[dict]:
+    """Bina API key YouTube search: pehle results page, fail ho to yt-dlp."""
+    query = (query or "").strip()[:120]
+    if not query:
+        return []
+    now = time.time()
+    with _RETRO_LOCK:
+        hit = _RETRO_SEARCH_CACHE.get(query.lower())
+        if hit and now - hit[0] < 600:
+            return hit[1]
+    results: list[dict] = []
+    try:
+        url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        })
+        page = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "ignore")
+        seen = set()
+        for vid, title in re.findall(
+            r'"videoRenderer":\{"videoId":"([\w-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"',
+            page,
+        ):
+            if vid in seen:
+                continue
+            seen.add(vid)
+            try:
+                title = json.loads(f'"{title}"')
+            except Exception:
+                pass
+            results.append({"id": vid, "title": title[:120]})
+            if len(results) >= limit:
+                break
+    except Exception as e:
+        logger.warning("retro search page fail: %s", e)
+    if not results:
+        try:
+            opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+            for e in (info or {}).get("entries", []) or []:
+                if e and e.get("id"):
+                    results.append({"id": e["id"], "title": (e.get("title") or "Song")[:120]})
+        except Exception as e:
+            logger.warning("retro ytsearch fail: %s", e)
+    if results:
+        with _RETRO_LOCK:
+            if len(_RETRO_SEARCH_CACHE) > 200:
+                _RETRO_SEARCH_CACHE.clear()
+            _RETRO_SEARCH_CACHE[query.lower()] = (now, results)
+    return results
+
+
+def _gemini_song_query(prompt: str) -> tuple[str, str, str]:
+    """Gemini chhota model (env GEMINI_API_KEY). Key na ho to mood fallback.
+    Roy baad me dusra API env me dalega — code ready hai, key code me kabhi nahi."""
+    prompt = (prompt or "").strip()[:200]
+    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+    if key and prompt:
+        model = os.getenv("GEMINI_MODEL", "gemini-flash-lite-latest")
+        body = json.dumps({"contents": [{"parts": [{"text":
+            "User music mood/choice: " + prompt + "\n"
+            "Sirf JSON do, kuch aur nahi: "
+            '{"query":"best YouTube search query for songs of this type","reply":"ek chhoti Hindi line"}'
+        }]}]}).encode()
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            data=body, method="POST",
+            headers={"Content-Type": "application/json", "x-goog-api-key": key},
+        )
+        try:
+            data = json.loads(urllib.request.urlopen(req, timeout=20).read())
+            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            m = re.search(r"\{.*\}", text, re.S)
+            obj = json.loads(m.group(0)) if m else {}
+            q = str(obj.get("query") or "").strip()[:120]
+            if q:
+                return q, str(obj.get("reply") or "AI ne tumhare type ke gaane dhund diye 🎶")[:200], "gemini"
+        except Exception as e:
+            logger.warning("retro gemini fail: %s", e)
+    low = prompt.lower()
+    for words, q in _MOOD_QUERIES:
+        if any(w in low for w in words):
+            return q, "Tumhare mood ke hisaab se gaane dhund diye 🎶", "smart"
+    return (prompt + " songs") if prompt else "old bollywood songs", "Tumhari choice ke gaane dhund diye 🎶", "smart"
 
 
 class HealthHandler(BaseHTTPRequestHandler):
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self) -> dict:
+        try:
+            n = min(int(self.headers.get("Content-Length") or 0), 4096)
+            return json.loads(self.rfile.read(n) or b"{}") if n else {}
+        except Exception:
+            return {}
+
     def do_GET(self):
-        path = self.path.split("?")[0].rstrip("/") or "/"
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        qs = urllib.parse.parse_qs(parsed.query)
         if path in ("/", "/retro"):
             retro = Path(__file__).parent / "retro.html"
             if retro.exists():
@@ -48,6 +185,19 @@ class HealthHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+        if path == "/api/retro/live":
+            return self._json({"live": _retro_live_count((qs.get("id") or [""])[0])})
+        if path == "/api/retro/chat":
+            try:
+                since = int((qs.get("since") or ["0"])[0])
+            except Exception:
+                since = 0
+            with _RETRO_LOCK:
+                msgs = [m for m in _RETRO_CHAT if m["id"] > since][-50:]
+            return self._json({"messages": msgs, "live": _retro_live_count()})
+        if path == "/api/retro/search":
+            q = (qs.get("q") or [""])[0]
+            return self._json({"query": q, "results": _youtube_search(q)})
         body = b"ok bot-ready" if BOT_READY else b"ok waiting-for-env"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -55,13 +205,40 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        global _RETRO_CHAT_SEQ
+        path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
+        data = self._body()
+        if path == "/api/retro/chat":
+            name = re.sub(r"[<>]", "", str(data.get("name") or "Guest"))[:24].strip() or "Guest"
+            text = re.sub(r"[<>]", "", str(data.get("text") or ""))[:240].strip()
+            vid = str(data.get("id") or self.client_address[0])[:64]
+            if not text:
+                return self._json({"ok": False}, 400)
+            now = time.time()
+            with _RETRO_LOCK:
+                if now - _RETRO_CHAT_RATE.get(vid, 0) < 1.5:
+                    return self._json({"ok": False, "error": "slow"}, 429)
+                _RETRO_CHAT_RATE[vid] = now
+                if len(_RETRO_CHAT_RATE) > 5000:
+                    _RETRO_CHAT_RATE.clear()
+                _RETRO_CHAT_SEQ += 1
+                _RETRO_CHAT.append({"id": _RETRO_CHAT_SEQ, "name": name, "text": text, "t": int(now)})
+                del _RETRO_CHAT[:-100]
+            return self._json({"ok": True, "live": _retro_live_count(vid)})
+        if path == "/api/retro/ai":
+            query, reply, mode = _gemini_song_query(str(data.get("prompt") or ""))
+            return self._json({"query": query, "reply": reply, "ai": mode,
+                                "results": _youtube_search(query)})
+        return self._json({"ok": False}, 404)
+
     def log_message(self, *args):
         pass
 
 
 def start_health_server():
     port = int(os.getenv("PORT", "10000"))
-    HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
 
 threading.Thread(target=start_health_server, daemon=True).start()
