@@ -110,6 +110,12 @@ body.mp4 .stage{width:min(92vw,430px)}
 .roomMake{background:var(--red);color:#fff;box-shadow:0 12px 30px rgba(226,59,46,.5)}
 .roomJoin{background:var(--gold);color:#3a2703}
 #roomCode{font-size:30px;letter-spacing:8px;color:var(--gold);font-weight:bold;text-align:center;margin:8px 0}
+#roomName{font-size:26px;font-weight:800;text-align:center;color:#ffe9a8;line-height:1.25;word-break:break-word}
+.chatTabs{display:flex;gap:8px;margin:12px 0}
+.chatTabs button{flex:1;padding:12px 6px;border-radius:16px;font-family:inherit;font-size:15px;font-weight:bold;cursor:pointer;
+ background:linear-gradient(145deg,rgba(255,255,255,.22),rgba(255,255,255,.07));border:1px solid rgba(255,255,255,.42);color:#fff}
+.chatTabs button.on{background:linear-gradient(145deg,#fff2c4,#f5c542);color:#231603}
+.chatTabs button:disabled{opacity:.45}
 #roomStatus{text-align:center;color:var(--cream);font-size:16px;line-height:1.6}
 .roomCodeInput{text-transform:uppercase;text-align:center;font-size:22px!important;letter-spacing:6px;font-weight:bold}
 .aiToggle{display:flex;gap:10px;align-items:center;justify-content:center;margin-top:12px;font-size:16px;cursor:pointer}
@@ -208,6 +214,7 @@ body.mp4:not([data-page="1"]) .stage{width:min(80vw,340px)}
     <h2>🏠 Custom Room — Sabke Phone Me Ek Hi Gaana</h2>
     <p class="chatHint" style="text-align:center">Room banao, code doston ko bhejo. Tum gaana chalaoge, sabke phone me wahi gaana ek saath bajega 🎶</p>
     <div id="roomHome">
+      <div class="row"><input id="roomNameInput" placeholder="🏠 Room ka naam likho (jaise: Rishu Party Room)" maxlength="40"></div>
       <button class="bigBtn roomMake" id="roomMakeBtn">🏠 Apna Room Banao</button>
       <div class="row" style="margin-top:12px">
         <input id="roomJoinCode" class="roomCodeInput" placeholder="CODE" maxlength="5">
@@ -215,8 +222,14 @@ body.mp4:not([data-page="1"]) .stage{width:min(80vw,340px)}
       </div>
     </div>
     <div id="roomInside" style="display:none">
+      <div id="roomName"></div>
       <div id="roomCode"></div>
       <p id="roomStatus"></p>
+      <div class="row" id="roomRenameRow" style="margin-top:10px">
+        <input id="roomRenameInput" placeholder="✏️ Room ka naya naam" maxlength="40">
+        <button class="go" id="roomRenameBtn">Room Naam Badlo</button>
+      </div>
+      <button class="bigBtn roomJoin" id="roomChatBtn">💬 Is Room Ki Chat Kholo</button>
       <button class="bigBtn roomJoin" id="roomShareBtn">📤 Doston Ko Link Bhejo</button>
       <label class="aiToggle"><input type="checkbox" id="roomAi" checked> 🤖 AI DJ — gaana khatam ho to usi type ka agla gaana apne aap lagaye</label>
       <button class="bigBtn" id="roomLeaveBtn" style="background:#3a2703;color:var(--cream);border:2px solid #6b4c14">🚪 Room Se Bahar Jao</button>
@@ -243,7 +256,12 @@ body.mp4:not([data-page="1"]) .stage{width:min(80vw,340px)}
   </section>
 
   <section class="card pageSec p3">
-    <h2>💬 Live Chat — Sabke Saath Baat Karo</h2>
+    <h2 id="chatTitle">💬 Live Chat — Sabke Saath Baat Karo</h2>
+    <div class="chatTabs">
+      <button id="chatTabAll" class="on">🌍 Sabki Chat</button>
+      <button id="chatTabRoom" disabled>🏠 Room Chat</button>
+    </div>
+    <p class="chatHint" id="chatScopeHint" style="text-align:center">Ye sabki chat hai. Room join karoge to us room ki alag chat milegi 🏠</p>
     <p class="chatHint" style="text-align:center">Tumhari ID: <b id="myUid" style="color:var(--gold)"></b> • Naam ek baar likho, save rahega ✅</p>
     <div id="chatBox"><p class="chatHint">Pehla message tum bhejo 👋</p></div>
     <div class="row" style="margin-top:11px">
@@ -422,12 +440,25 @@ async function doAI(){
 $("aiBtn").onclick=doAI;
 $("aiInput").addEventListener("keydown",e=>{if(e.key==="Enter")doAI();});
 
-/* Chat */
-let chatSince=0;
+/* Chat — sabki chat aur har room ki alag chat */
+let chatSince=0,chatScope="all",curRoomName="";
+function setChatScope(scope){
+  chatScope=(scope==="room"&&roomCode)?"room":"all";
+  chatSince=0;$("chatBox").innerHTML='<p class="chatHint">Pehla message tum bhejo 👋</p>';
+  $("chatTabAll").classList.toggle("on",chatScope==="all");
+  $("chatTabRoom").classList.toggle("on",chatScope==="room");
+  $("chatTabRoom").disabled=!roomCode;
+  $("chatTabRoom").textContent=roomCode?("🏠 "+(curRoomName||"Room")+" Chat"):"🏠 Room Chat";
+  $("chatTitle").textContent=chatScope==="room"?("💬 "+(curRoomName||"Room")+" — DJ Boy Chill Zone Chat"):"💬 Live Chat — Sabke Saath Baat Karo";
+  $("chatScopeHint").textContent=chatScope==="room"?"Ye sirf is room walo ki chat hai, bahar walo ko nahi dikhegi 🔒":"Ye sabki chat hai. Room join karoge to us room ki alag chat milegi 🏠";
+  loadChat();
+}
+$("chatTabAll").onclick=()=>setChatScope("all");
+$("chatTabRoom").onclick=()=>setChatScope("room");
 $("chatName").value=localStorage.getItem("retroName")||"";
 async function loadChat(){
   try{
-    const r=await fetch("/api/retro/chat?since="+chatSince);
+    const r=await fetch("/api/retro/chat?since="+chatSince+(chatScope==="room"&&roomCode?"&room="+roomCode:""));
     const d=await r.json();
     if(d.live){$("liveCornerCount").textContent=d.live;}
     (d.messages||[]).forEach(m=>{
@@ -447,7 +478,7 @@ async function sendChat(){
   localStorage.setItem("retroName",name);
   $("chatInput").value="";
   try{await fetch("/api/retro/chat",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({name:name+" ("+myUid+")",text:text,id:myId})});loadChat();}catch(e){}
+    body:JSON.stringify({name:name+" ("+myUid+")",text:text,id:myId,room:chatScope==="room"?roomCode:""})});loadChat();}catch(e){}
 }
 $("chatBtn").onclick=sendChat;
 $("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter")sendChat();});
@@ -481,8 +512,15 @@ async function roomApi(action,extra){
 }
 function showRoom(room){
   roomCode=room.code;isHost=(room.host===myId);roomAiOn=room.ai!==false;
+  curRoomName=room.name||"DJ Boy Room";
   $("roomHome").style.display="none";$("roomInside").style.display="block";
+  $("roomName").textContent="🏠 "+curRoomName;
   $("roomCode").textContent=room.code;
+  $("roomRenameRow").style.display=isHost?"flex":"none";
+  if(document.activeElement!==$("roomRenameInput"))$("roomRenameInput").value=curRoomName;
+  $("chatTabRoom").disabled=false;
+  $("chatTabRoom").textContent="🏠 "+curRoomName+" Chat";
+  if(chatScope==="room")$("chatTitle").textContent="💬 "+curRoomName+" — DJ Boy Chill Zone Chat";
   $("roomAi").checked=roomAiOn;
   $("roomStatus").innerHTML=(isHost?"👑 <b>Tum host ho</b> — jo gaana chalaoge sabke phone me bajega":
     "🎧 Host ka gaana tumhare phone me baj raha hai")+
@@ -495,7 +533,7 @@ function applyRoom(room){
   if(room.video_id&&room.seq!==roomSeq){
     roomSeq=room.seq;roomVideoId=room.video_id;applyingRoom=true;started=true;
     playlistMode=false;queue=room.queue||[];queuePos=queue.findIndex(q=>q.id===room.video_id);
-    $("catLabel").textContent="🏠 Room "+room.code;
+    $("catLabel").textContent="🏠 "+(room.name||("Room "+room.code));
     $("now").textContent=room.title||"Room ka gaana 🎶";
     if(room.playing)player.loadVideoById(room.video_id,Math.max(0,room.pos||0));
     else{player.cueVideoById(room.video_id,Math.max(0,room.pos||0));}
@@ -509,14 +547,14 @@ async function pollRoom(){
     const r=await fetch("/api/retro/room?code="+roomCode+"&id="+encodeURIComponent(myId)+"&name="+encodeURIComponent(myName()));
     const d=await r.json();
     if(d.ok){applyRoom(d.room);if(d.live)$("liveCornerCount").textContent=d.live;}
-    else{roomCode="";localStorage.removeItem("retroRoom");
-      $("roomInside").style.display="none";$("roomHome").style.display="block";}
+    else{roomCode="";curRoomName="";localStorage.removeItem("retroRoom");
+      $("roomInside").style.display="none";$("roomHome").style.display="block";setChatScope("all");}
   }catch(e){}
 }
 setInterval(pollRoom,2500);
 $("roomMakeBtn").onclick=async()=>{
   $("roomMakeBtn").textContent="⏳ Room ban raha hai…";
-  try{const d=await roomApi("create");if(d.ok){showRoom(d.room);roomSeq=d.room.seq;
+  try{const d=await roomApi("create",{room_name:$("roomNameInput").value.trim()});if(d.ok){showRoom(d.room);roomSeq=d.room.seq;setChatScope("room");
     $("now").textContent="🏠 Room ban gaya! Code doston ko bhejo, phir gaana chalao 🎶";
     document.querySelector(".stage").scrollIntoView({behavior:"smooth",block:"center"});}}
   catch(e){alert("Room nahi bana, phir try karo 🙏");}
@@ -526,8 +564,8 @@ async function joinRoom(code){
   code=(code||"").trim().toUpperCase();if(!code)return;
   roomCode=code;
   try{const d=await roomApi("join");
-    if(d.ok){roomSeq=0;applyRoom(d.room);
-      $("now").textContent="🏠 Room "+code+" me aa gaye! Host ka gaana bajega 🎶";}
+    if(d.ok){roomSeq=0;applyRoom(d.room);setChatScope("room");
+      $("now").textContent="🏠 "+(d.room.name||("Room "+code))+" me aa gaye! Host ka gaana bajega 🎶";}
     else{roomCode="";alert(d.error||"Room nahi mila, code check karo");}
   }catch(e){roomCode="";alert("Join nahi hua, phir try karo 🙏");}
 }
@@ -535,13 +573,22 @@ $("roomJoinBtn").onclick=()=>joinRoom($("roomJoinCode").value);
 $("roomJoinCode").addEventListener("keydown",e=>{if(e.key==="Enter")joinRoom(e.target.value);});
 $("roomLeaveBtn").onclick=async()=>{
   try{await roomApi("leave");}catch(e){}
-  roomCode="";isHost=false;localStorage.removeItem("retroRoom");
-  $("roomInside").style.display="none";$("roomHome").style.display="block";
+  roomCode="";isHost=false;curRoomName="";localStorage.removeItem("retroRoom");
+  $("roomInside").style.display="none";$("roomHome").style.display="block";setChatScope("all");
   $("now").textContent="Room se bahar aa gaye. Apna gaana chalao 🎶";
 };
+$("roomRenameBtn").onclick=async()=>{
+  const n=$("roomRenameInput").value.trim();if(!n){alert("Room ka naam likho ✏️");return;}
+  try{const d=await roomApi("rename",{room_name:n});
+    if(d.ok){showRoom(d.room);setChatScope("room");$("now").textContent="✅ Room ka naam badal gaya: "+d.room.name;}
+    else alert(d.error||"Naam nahi badla, sirf host badal sakta hai");}
+  catch(e){alert("Naam nahi badla, phir try karo 🙏");}
+};
+$("roomRenameInput").addEventListener("keydown",e=>{if(e.key==="Enter")$("roomRenameBtn").click();});
+$("roomChatBtn").onclick=()=>{setChatScope("room");showPage(3,true);};
 $("roomShareBtn").onclick=async()=>{
   const link=location.origin+"/djboy?room="+roomCode;
-  const text="🎶 Mere DJ Boy room me aao, ek saath gaana sunte hain! Code: "+roomCode+"\n"+link;
+  const text="🎶 "+(curRoomName||"Mere DJ Boy room")+" me aao, ek saath gaana sunte hain! Code: "+roomCode+"\n"+link;
   if(navigator.share){try{await navigator.share({title:"DJ Boy Room",text:text,url:link});return;}catch(e){}}
   try{await navigator.clipboard.writeText(text);$("roomShareBtn").textContent="✅ Link Copy Ho Gaya — Doston Ko Bhejo";}
   catch(e){prompt("Ye link copy karke doston ko bhejo:",link);}

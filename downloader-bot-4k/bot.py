@@ -57,7 +57,7 @@ def _room_public(room: dict) -> dict:
     pos=room.get("pos",0)
     if room.get("playing") and room.get("started_at"):
         pos=pos+(now-room["started_at"])
-    return {"code":room["code"],"host":room["host"],"members":len(members),
+    return {"code":room["code"],"name":room.get("name") or "DJ Boy Room","host":room["host"],"members":len(members),
       "names":[v.get("name","Guest") for v in members.values()][:20],
       "video_id":room.get("video_id",""),"title":room.get("title",""),
       "playing":bool(room.get("playing")),"pos":round(pos,1),
@@ -220,7 +220,15 @@ class HealthHandler(BaseHTTPRequestHandler):
                 since = int((qs.get("since") or ["0"])[0])
             except Exception:
                 since = 0
+            room_code = (qs.get("room") or [""])[0]
             with _RETRO_LOCK:
+                if room_code:
+                    room = _room_get(room_code)
+                    if not room:
+                        return self._json({"ok": False, "error": "Room nahi mila"}, 404)
+                    msgs = [m for m in room.get("chat", []) if m["id"] > since][-50:]
+                    return self._json({"messages": msgs, "live": _retro_live_count(),
+                                       "room": room["code"], "room_name": room.get("name") or "DJ Boy Room"})
                 msgs = [m for m in _RETRO_CHAT if m["id"] > since][-50:]
             return self._json({"messages": msgs, "live": _retro_live_count()})
         if path == "/api/retro/room":
@@ -251,15 +259,30 @@ class HealthHandler(BaseHTTPRequestHandler):
             if not text:
                 return self._json({"ok": False}, 400)
             now = time.time()
+            room_code = str(data.get("room") or "")
             with _RETRO_LOCK:
                 if now - _RETRO_CHAT_RATE.get(vid, 0) < 1.5:
                     return self._json({"ok": False, "error": "slow"}, 429)
                 _RETRO_CHAT_RATE[vid] = now
                 if len(_RETRO_CHAT_RATE) > 5000:
                     _RETRO_CHAT_RATE.clear()
-                _RETRO_CHAT_SEQ += 1
-                _RETRO_CHAT.append({"id": _RETRO_CHAT_SEQ, "name": name, "text": text, "t": int(now)})
-                del _RETRO_CHAT[:-100]
+                msg = {"id": 0, "name": name, "text": text, "t": int(now)}
+                if room_code:
+                    room = _room_get(room_code)
+                    if not room:
+                        return self._json({"ok": False, "error": "Room nahi mila"}, 404)
+                    if vid not in room["members"]:
+                        return self._json({"ok": False, "error": "Pehle room join karo"}, 403)
+                    room["chat_seq"] = room.get("chat_seq", 0) + 1
+                    msg["id"] = room["chat_seq"]
+                    room.setdefault("chat", []).append(msg)
+                    del room["chat"][:-100]
+                    room["updated"] = now
+                else:
+                    _RETRO_CHAT_SEQ += 1
+                    msg["id"] = _RETRO_CHAT_SEQ
+                    _RETRO_CHAT.append(msg)
+                    del _RETRO_CHAT[:-100]
             return self._json({"ok": True, "live": _retro_live_count(vid)})
         if path == "/api/retro/room":
             action=str(data.get("action") or "")
@@ -271,9 +294,10 @@ class HealthHandler(BaseHTTPRequestHandler):
                     if len(_RETRO_ROOMS)>200: _RETRO_ROOMS.clear()
                     code="".join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(5))
                     while code in _RETRO_ROOMS: code="".join(secrets.choice(string.ascii_uppercase+string.digits) for _ in range(5))
-                    room={"code":code,"host":vid,"members":{vid:{"t":now,"name":name}},
+                    rname=re.sub(r"[<>]","",str(data.get("room_name") or ""))[:40].strip() or (name+" ka DJ Boy Room")
+                    room={"code":code,"name":rname,"host":vid,"members":{vid:{"t":now,"name":name}},
                       "video_id":"","title":"","playing":False,"pos":0,"started_at":0,
-                      "queue":[],"ai":True,"mood":"","seq":1,"updated":now}
+                      "queue":[],"ai":True,"mood":"","seq":1,"updated":now,"chat":[],"chat_seq":0}
                     _RETRO_ROOMS[code]=room
                     return self._json({"ok":True,"room":_room_public(room)})
                 room=_room_get(str(data.get("code") or ""))
@@ -288,7 +312,12 @@ class HealthHandler(BaseHTTPRequestHandler):
                 _room_public(room)
                 if vid!=room["host"]:
                     return self._json({"ok":False,"error":"Sirf room banane wala gaana badal sakta hai","room":_room_public(room)},403)
-                if action=="play":
+                if action=="rename":
+                    rname=re.sub(r"[<>]","",str(data.get("room_name") or ""))[:40].strip()
+                    if not rname:
+                        return self._json({"ok":False,"error":"Room ka naam likho","room":_room_public(room)},400)
+                    room["name"]=rname; room["seq"]+=1
+                elif action=="play":
                     room["video_id"]=re.sub(r"[^\w-]","",str(data.get("video_id") or ""))[:20]
                     room["title"]=str(data.get("title") or "")[:140]
                     room["playing"]=True; room["pos"]=float(data.get("pos") or 0); room["started_at"]=now
