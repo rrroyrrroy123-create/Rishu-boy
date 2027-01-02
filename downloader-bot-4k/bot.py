@@ -31,6 +31,9 @@ if CONFIG_PATH.exists():
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         config = json.load(f)
 
+# Private bot: sirf Roy ko reply, baki sab bina jawab ignore
+OWNER_ID = 7756901807
+
 API_ID = config.get("api_id") or os.getenv("API_ID")
 API_HASH = config.get("api_hash") or os.getenv("API_HASH")
 BOT_TOKEN = config.get("bot_token") or os.getenv("BOT_TOKEN")
@@ -566,6 +569,8 @@ def quality_buttons():
 
 @client.on(events.NewMessage(pattern=r"^/start$"))
 async def start_handler(event: events.NewMessage.Event) -> None:
+    if event.sender_id != OWNER_ID:
+        return
     await event.respond(
         "नमस्ते! मुझे **YouTube, Instagram** या किसी भी सपोर्टेड प्लेटफॉर्म का लिंक भेजें।\n\n"
         "आप **4K (2160p), 1080p, 720p** या **MP3 ऑडियो** में **2 GB तक** की फाइल डाउनलोड कर सकते हैं।\n\n"
@@ -576,6 +581,8 @@ async def start_handler(event: events.NewMessage.Event) -> None:
 
 @client.on(events.NewMessage(pattern=r"^/cookies$"))
 async def cookies_help(event: events.NewMessage.Event) -> None:
+    if event.sender_id != OWNER_ID:
+        return
     await event.respond(
         "अपनी **cookies.txt** (Netscape format) फाइल यहाँ document के रूप में भेजें, फिर वीडियो लिंक भेजकर quality चुनें।\n"
         "Cookies सिर्फ आपके download में इस्तेमाल होगी, किसी और को नहीं दी जाएगी, और download के बाद delete हो जाएगी।\n"
@@ -585,6 +592,8 @@ async def cookies_help(event: events.NewMessage.Event) -> None:
 
 @client.on(events.NewMessage(func=lambda e: bool(e.document)))
 async def cookies_document(event: events.NewMessage.Event) -> None:
+    if event.sender_id != OWNER_ID:
+        return
     name = ""
     for attr in event.document.attributes:
         name = getattr(attr, "file_name", "") or name
@@ -607,6 +616,8 @@ async def cookies_document(event: events.NewMessage.Event) -> None:
 
 @client.on(events.NewMessage)
 async def url_handler(event: events.NewMessage.Event) -> None:
+    if event.sender_id != OWNER_ID:
+        return
     if event.document:
         return
     if not event.raw_text or event.raw_text.startswith("/"):
@@ -625,6 +636,8 @@ async def url_handler(event: events.NewMessage.Event) -> None:
 
 @client.on(events.CallbackQuery(pattern=rb"^q:(.+)$"))
 async def quality_callback(event: events.CallbackQuery.Event) -> None:
+    if event.sender_id != OWNER_ID:
+        return
     quality = event.pattern_match.group(1).decode("utf-8")
     msg_id = event.message_id
     url = PENDING_URLS.get((event.chat_id, msg_id))
