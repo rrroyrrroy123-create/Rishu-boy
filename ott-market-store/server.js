@@ -128,6 +128,7 @@ const seed = {
     { id: 'hotstar', logo: 'logos/hotstar.png', stock: 12, name: 'JioHotstar Premium', plan: '1 Month', price: 79, mrp: 299, category: 'OTT', badge: 'NEW', color: '#1f80e0', letter: 'H', desc: 'Best deal for IPL, movies and premium shows.' },
     { id: 'spotify', logo: 'logos/spotify.png', stock: 3, name: 'Spotify Premium', plan: '1 Month', price: 89, mrp: 179, category: 'Music', badge: '', color: '#1db954', letter: 'S', desc: 'Ad-free music with offline download.' },
     { id: 'youtube', logo: 'logos/youtube.png', stock: 10, name: 'YouTube Premium', plan: '1 Month', price: 99, mrp: 149, category: 'Music', badge: '', color: '#ff0033', letter: 'Y', desc: 'Videos with no ads, background play and YouTube Music.' },
+    { id: 'apple-music', logo: 'logos/apple-music.png', stock: 5, name: 'Apple Music Premium', plan: '6 Months', price: 399, mrp: 699, category: 'Music', badge: 'NEW', color: '#fa2d55', letter: '♪', desc: 'Ad-free music, offline download and lossless audio for 6 months.' },
     { id: 'canva', logo: 'logos/canva.png', stock: 15, name: 'Canva Pro', plan: '1 Year', price: 199, mrp: 3999, category: 'Software', badge: 'BEST', color: '#7d2ae8', letter: 'C', desc: 'Premium templates, background remover and brand kit.' },
     { id: 'chatgpt', logo: 'logos/chatgpt.png', stock: 4, name: 'ChatGPT Plus', plan: '1 Month', price: 499, mrp: 1950, category: 'Software', badge: '', color: '#10a37f', letter: 'AI', desc: 'Latest AI model, fast replies and image generation.' },
     { id: 'office', logo: 'logos/office.png', stock: 0, name: 'Office 365', plan: '1 Year', price: 1299, mrp: 4899, category: 'Software', badge: '', color: '#d83b01', letter: 'O', desc: 'Word, Excel, PowerPoint and 1TB OneDrive storage.' },
@@ -292,6 +293,15 @@ function normalizeDb(parsed) {
           maxDiscount: 0, expiresAt: '2027-01-01T18:30:00.000Z',
           useLimit: 0, usedCount: 0, active: true
         }));
+      }
+    }
+    // Apple Music product (Roy, 2027-01-02): live db backup se restore
+    // hoti hai, isliye ek hi baar yahan jodo. Flag settings mein save
+    // hota hai — Roy admin se delete kare to wapas nahi aayega.
+    if (!parsed.settings.appleMusicSeeded) {
+      parsed.settings.appleMusicSeeded = true;
+      if (!parsed.products.some((x) => x.id === 'apple-music')) {
+        parsed.products.push({ id: 'apple-music', logo: 'logos/apple-music.png', stock: 5, name: 'Apple Music Premium', plan: '6 Months', price: 399, mrp: 699, category: 'Music', badge: 'NEW', color: '#fa2d55', letter: '♪', desc: 'Ad-free music, offline download and lossless audio for 6 months.' });
       }
     }
     parsed.securityLog = Array.isArray(parsed.securityLog) ? parsed.securityLog.slice(0, 200) : [];
