@@ -285,8 +285,6 @@ body.mp4 .center iframe{pointer-events:auto}
     <button class="modeBtn" id="mp4Btn">📺 MP4<br><small>Video Dekho</small></button>
     <button class="modeBtn" id="pipBtn">🪟 Background<br><small>Chhoti Screen</small></button>
   </div>
-  <button class="bigBtn" id="installBtn" style="display:none;background:linear-gradient(145deg,#fff2c4,#f5c542);color:#231603">📱 DJ Boy App Install Karo — Background Ke Liye Best</button>
-  <p class="chatHint" style="text-align:center;margin-top:6px">Background me gaana chahiye to 🪟 Background dabao, phir Home dabao — gaana chhoti screen me chalta rahega 🎶</p>
   <div class="controls">
     <button class="btn small" id="shuffleBtn" title="Shuffle">🔀</button>
     <button class="btn" id="prevBtn" title="Pichhla">⏮</button>
@@ -437,13 +435,7 @@ async function wakeLock(on){
     }else if(!on&&_wakeLock){await _wakeLock.release();_wakeLock=null;}
   }catch(e){_wakeLock=null;}
 }
-/* 4) PWA install: home screen app banega, background ke liye best */
-let _installPrompt=null;
-addEventListener("beforeinstallprompt",e=>{e.preventDefault();_installPrompt=e;const b=$("installBtn");if(b)b.style.display="block";});
-document.addEventListener("DOMContentLoaded",()=>{
-  const b=$("installBtn");
-  if(b)b.onclick=async()=>{if(!_installPrompt)return;_installPrompt.prompt();await _installPrompt.userChoice;_installPrompt=null;b.style.display="none";};
-});
+/* PWA service worker (install banner Roy ke kehne par hataya) */
 if("serviceWorker" in navigator){addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));}
 let queue=[],queuePos=-1,userPick=false,playlistMode=false,backNav=false;const backStack=[];let curTrack=null;
 /* Anti-repeat: baje hue gaane yaad rakho, wahi phir aaye to auto-skip */
