@@ -4,6 +4,7 @@ import json
 import time
 import logging
 import threading
+import queue as _queue
 import secrets
 import string
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,14 +46,15 @@ def _room_public(room: dict) -> dict:
     if room["host"] not in members and members:
         room["host"]=next(iter(members))
     pos=room.get("pos",0)
-    if room.get("playing") and room.get("started_at"):
+    if room.get("playing") and room.get("started_at") and now>room["started_at"]:
         pos=pos+(now-room["started_at"])
     extra=0
     names=[v.get("name","Guest") for v in members.values()][:20]
     return {"code":room["code"],"name":room.get("name") or "DJ Boy Room","host":room["host"],"members":len(members)+extra,
       "names":names,
       "video_id":room.get("video_id",""),"title":room.get("title",""),
-      "playing":bool(room.get("playing")),"pos":round(pos,2),"server_now":round(now,3),
+      "playing":bool(room.get("playing")),"pos":round(pos,3),"server_now":round(now,3),
+      "effective_at":round(room.get("started_at") or 0,3) if room.get("playing") else 0,
       "queue":room.get("queue",[]),"ai":bool(room.get("ai",True)),
       "mood":room.get("mood",""),"seq":room.get("seq",0)}
 
@@ -62,6 +64,27 @@ def _room_get(code: str):
     if room and time.time()-room.get("updated",0)>6*3600:
         _RETRO_ROOMS.pop(code,None); room=None
     return room
+
+def _room_broadcast(room: dict, typ: str = "room"):
+    """SSE: host play/pause/seek sab phone me turant (polling ka wait nahi)."""
+    subs = room.get("_subs") or []
+    if not subs:
+        return
+    if typ == "sync":
+        pub = _room_public(room)
+        payload = {"type": "sync", "room": {k: pub[k] for k in
+                   ("code","video_id","playing","pos","server_now","effective_at","seq")}}
+    else:
+        payload = {"type": "room", "room": _room_public(room)}
+    dead = []
+    for q in list(subs):
+        try:
+            q.put_nowait(payload)
+        except Exception:
+            dead.append(q)
+    for q in dead:
+        try: subs.remove(q)
+        except Exception: pass
 
 
 _MOOD_QUERIES = [
@@ -275,6 +298,11 @@ class HealthHandler(BaseHTTPRequestHandler):
                                        "room": room["code"], "room_name": room.get("name") or "DJ Boy Room"})
                 msgs = [m for m in _RETRO_CHAT if m["id"] > since][-50:]
             return self._json({"messages": msgs, "live": _retro_live_count()})
+        if path == "/api/retro/time":
+            # Clock sync: phone apni ghadi server se milaye, position exact mile
+            return self._json({"server_now": round(time.time(), 3)})
+        if path == "/api/retro/room/events":
+            return self._room_events(qs)
         if path == "/api/retro/room":
             with _RETRO_LOCK:
                 room=_room_get((qs.get("code") or [""])[0])
@@ -291,6 +319,51 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _room_events(self, qs):
+        code = (qs.get("code") or [""])[0]
+        vid = (qs.get("id") or [""])[0][:64]
+        name = re.sub(r"[<>]", "", (qs.get("name") or ["Guest"])[0])[:24] or "Guest"
+        q = _queue.Queue(maxsize=50)
+        with _RETRO_LOCK:
+            room = _room_get(code)
+            if not room:
+                return self._json({"ok": False, "error": "Room nahi mila"}, 404)
+            if vid:
+                room["members"][vid] = {"t": time.time(), "name": name}
+            room.setdefault("_subs", []).append(q)
+            first = {"type": "room", "room": _room_public(room)}
+            _room_broadcast(room)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            def send(obj):
+                self.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode())
+                self.wfile.flush()
+            send(first)
+            while True:
+                try:
+                    send(q.get(timeout=10))
+                except _queue.Empty:
+                    # heartbeat: connection zinda + member presence fresh
+                    with _RETRO_LOCK:
+                        r2 = _room_get(code)
+                        if not r2:
+                            break
+                        if vid and vid in r2["members"]:
+                            r2["members"][vid]["t"] = time.time()
+                    self.wfile.write(b": ping\n\n"); self.wfile.flush()
+        except Exception:
+            pass
+        finally:
+            with _RETRO_LOCK:
+                r2 = _RETRO_ROOMS.get(re.sub(r"[^A-Z0-9]", "", code.upper())[:8])
+                if r2 and q in (r2.get("_subs") or []):
+                    r2["_subs"].remove(q)
 
     def do_POST(self):
         global _RETRO_CHAT_SEQ
@@ -341,19 +414,21 @@ class HealthHandler(BaseHTTPRequestHandler):
                     rname=re.sub(r"[<>]","",str(data.get("room_name") or ""))[:40].strip() or (name+" ka DJ Boy Room")
                     room={"code":code,"name":rname,"host":vid,"members":{vid:{"t":now,"name":name}},
                       "video_id":"","title":"","playing":False,"pos":0,"started_at":0,
-                      "queue":[],"ai":True,"mood":"","seq":1,"updated":now,"chat":[],"chat_seq":0}
+                      "queue":[],"ai":True,"mood":"","seq":1,"updated":now,"chat":[],"chat_seq":0,"_subs":[]}
                     _RETRO_ROOMS[code]=room
                     return self._json({"ok":True,"room":_room_public(room)})
                 room=_room_get(str(data.get("code") or ""))
                 if not room: return self._json({"ok":False,"error":"Room nahi mila, code check karo"},404)
                 room["members"][vid]={"t":now,"name":name}; room["updated"]=now
                 if action=="join":
+                    _room_broadcast(room)
                     return self._json({"ok":True,"room":_room_public(room)})
                 if action=="leave":
                     was_host=(vid==room["host"])
                     room["members"].pop(vid,None)
                     if was_host and room["members"]:
                         room["host"]=next(iter(room["members"]))
+                    _room_broadcast(room)
                     return self._json({"ok":True,"room":_room_public(room)})
                 # Sirf host control kare; host gayab ho to _room_public naya host bana deta hai
                 _room_public(room)
@@ -370,7 +445,9 @@ class HealthHandler(BaseHTTPRequestHandler):
                 elif action=="play":
                     room["video_id"]=re.sub(r"[^\w-]","",str(data.get("video_id") or ""))[:20]
                     room["title"]=str(data.get("title") or "")[:140]
-                    room["playing"]=True; room["pos"]=_pos(data.get("pos"),0); room["started_at"]=now
+                    # Scheduled start: 1.4s baad sab ek saath; host chalta rehta hai,
+                    # isliye pos us pal ki position hai (host pos + delay)
+                    room["playing"]=True; room["pos"]=_pos(data.get("pos"),0)+1.4; room["started_at"]=now+1.4
                     if isinstance(data.get("queue"),list): room["queue"]=data["queue"][:20]
                     if data.get("mood") is not None: room["mood"]=str(data.get("mood"))[:120]
                     room["seq"]+=1
@@ -382,20 +459,23 @@ class HealthHandler(BaseHTTPRequestHandler):
                 elif action=="resume":
                     if data.get("video_id"): room["video_id"]=re.sub(r"[^\w-]","",str(data.get("video_id")))[:20]
                     if data.get("title"): room["title"]=str(data.get("title"))[:140]
-                    room["pos"]=_pos(data.get("pos"),room.get("pos",0)) if data.get("pos") is not None else room.get("pos",0)
-                    room["playing"]=True; room["started_at"]=now; room["seq"]+=1
+                    room["pos"]=(_pos(data.get("pos"),room.get("pos",0)) if data.get("pos") is not None else room.get("pos",0))+0.9
+                    room["playing"]=True; room["started_at"]=now+0.9; room["seq"]+=1
                 elif action=="seek":
-                    room["pos"]=_pos(data.get("pos"),0); room["playing"]=bool(data.get("playing",True))
-                    room["started_at"]=now if room["playing"] else 0; room["seq"]+=1
+                    room["playing"]=bool(data.get("playing",True))
+                    room["pos"]=_pos(data.get("pos"),0)+(0.7 if room["playing"] else 0)
+                    room["started_at"]=now+0.7 if room["playing"] else 0; room["seq"]+=1
                 elif action=="sync":
                     # Host heartbeat: sahi position yaad rakho, seq NA badhao
                     # taaki member join/drift par kisi ka gaana reload na ho.
                     vid2=re.sub(r"[^\w-]","",str(data.get("video_id") or ""))[:20]
                     if room.get("playing") and (not vid2 or vid2==room.get("video_id")):
                         room["pos"]=_pos(data.get("pos"),room.get("pos",0)); room["started_at"]=now
+                        _room_broadcast(room, "sync")
                 elif action=="ai":
                     room["ai"]=bool(data.get("ai",True))
                     if data.get("mood") is not None: room["mood"]=str(data.get("mood"))[:120]
+                _room_broadcast(room)
                 return self._json({"ok":True,"room":_room_public(room)})
         if path == "/api/retro/ai":
             query, reply, mode = _gemini_song_query(str(data.get("prompt") or ""))
@@ -451,7 +531,7 @@ def _retro_restore():
                     continue
                 r = dict(r)
                 r["code"] = code
-                r["members"] = {}
+                r["members"] = {}; r["_subs"] = []
                 r["host"] = ""
                 r["playing"] = False
                 r["started_at"] = 0
@@ -473,7 +553,7 @@ def _retro_backup_loop():
     while True:
         try:
             with _RETRO_LOCK:
-                rooms = {c: {k: v for k, v in r.items() if k != "members"}
+                rooms = {c: {k: v for k, v in r.items() if k != "members" and not k.startswith("_")}
                          for c, r in _RETRO_ROOMS.items()}
                 snap = {"t": int(time.time()), "chat": _RETRO_CHAT[-100:], "rooms": rooms}
             # Khaali data achhe backup ko kabhi overwrite nahi karega
@@ -506,7 +586,9 @@ def _retro_backup_loop():
 
 def start_health_server():
     port = int(os.getenv("PORT", "10000"))
-    ThreadingHTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
+    srv = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
+    srv.daemon_threads = True
+    srv.serve_forever()
 
 
 if __name__ == "__main__":

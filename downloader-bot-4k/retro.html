@@ -565,6 +565,10 @@ function onYouTubeIframeAPIReady(){
             userPick=false;backNav=false;
           }
           if(d&&d.title)$("now").textContent=d.title;}
+        if(e.data===YT.PlayerState.PLAYING&&roomCode&&!isHost&&roomPlaying&&!(roomEffectiveAt&&serverNow()<roomEffectiveAt)){
+          try{const t=roomTargetPos(),diff=t-(player.getCurrentTime()||0);
+            if(Math.abs(diff)>1.0)player.seekTo(t+0.2,true);}catch(err){}
+        }
         if(e.data===YT.PlayerState.PLAYING&&roomCode&&isHost&&!applyingRoom){
           const dd=player.getVideoData();
           if(dd&&dd.video_id&&dd.video_id!==roomVideoId)hostSync(dd.video_id,dd.title,player.getCurrentTime()||0);
@@ -756,9 +760,37 @@ $("chatName").addEventListener("input",e=>localStorage.setItem("retroName",e.tar
 /* --- Custom Room: host gaana chalaye, sabke phone me sync --- */
 let roomCode="",isHost=false,roomSeq=0,roomVideoId="",roomAiOn=true,roomMood="",applyingRoom=false;
 let roomPlaying=false,roomPosBase=0,roomPosAt=0,serverOffset=0,lastDriftSeek=0,roomPollBusy=false;
+let roomEffectiveAt=0,roomSSE=null,sseOpen=false,lastPollAt=0,schedTimer=null,schedSeq=-1,rateMode=1;
+function serverNow(){return Date.now()/1000+serverOffset;}
 function roomTargetPos(){
   if(!roomPlaying)return roomPosBase;
-  return Math.max(0,roomPosBase+((Date.now()/1000+serverOffset)-roomPosAt));
+  /* Scheduled start abhi aaya nahi: position wahi rukegi, phir sab ek saath */
+  if(roomEffectiveAt&&serverNow()<roomEffectiveAt)return roomPosBase;
+  return Math.max(0,roomPosBase+(serverNow()-roomPosAt));
+}
+/* Clock sync (NTP style): 5 ping, sabse kam round-trip wala offset sahi */
+async function syncClock(){
+  let best=null;
+  for(let i=0;i<5;i++){
+    try{const t0=Date.now();const r=await fetch("/api/retro/time",{cache:"no-store"});const d=await r.json();
+      const rtt=Date.now()-t0,off=(d.server_now+rtt/2000)-Date.now()/1000;
+      if(!best||rtt<best.rtt)best={rtt:rtt,off:off};}catch(e){}
+  }
+  if(best)serverOffset=best.off;
+}
+syncClock();setInterval(()=>{if(roomCode)syncClock();},30000);
+function setRate(r){if(rateMode===r||!ready)return;try{const av=player.getAvailablePlaybackRates()||[1];
+  if(av.includes(r)){player.setPlaybackRate(r);rateMode=r;}}catch(e){}}
+function cancelSched(){if(schedTimer){clearTimeout(schedTimer);schedTimer=null;}schedSeq=-1;}
+/* Sab phone ek hi pal par play: effective_at par exact chalao */
+function schedulePlay(seq){
+  cancelSched();schedSeq=seq;
+  const waitMs=Math.max(0,(roomEffectiveAt-serverNow())*1000);
+  schedTimer=setTimeout(()=>{schedTimer=null;
+    if(!roomCode||isHost||!roomPlaying||schedSeq!==roomSeq)return;
+    try{const t=roomTargetPos();if(Math.abs((player.getCurrentTime()||0)-t)>0.5)player.seekTo(t,true);
+      wantPlay=true;player.playVideo();}catch(e){}
+  },waitMs);
 }
 function myName(){return $("chatName").value.trim()||localStorage.getItem("retroName")||"Guest";}
 async function roomApi(action,extra){
@@ -788,7 +820,7 @@ function applyRoom(room){
   showRoom(room);
   /* server time se apni ghadi ka farak yaad rakho — position sahi milegi */
   if(room.server_now)roomPosAt=room.server_now;
-  roomPosBase=room.pos||0;roomPlaying=!!room.playing;
+  roomPosBase=room.pos||0;roomPlaying=!!room.playing;roomEffectiveAt=room.effective_at||0;
   if(isHost){
     if(!wasHost&&ready){const d=player.getVideoData();
       if(d&&d.video_id&&playing)hostSync(d.video_id,d.title,player.getCurrentTime()||0);}
@@ -805,8 +837,12 @@ function applyRoom(room){
     $("catLabel").textContent="🏠 "+(room.name||("Room "+room.code));
     $("now").textContent=room.title||"Room ka gaana 🎶";
     wantPlay=!!room.playing;
-    if(room.playing)player.loadVideoById(room.video_id,target+0.6);
-    else player.cueVideoById(room.video_id,target);
+    if(room.playing&&roomEffectiveAt&&serverNow()<roomEffectiveAt){
+      /* Naya gaana pehle buffer karo, phir sabke saath exact pal par chalao */
+      player.cueVideoById(room.video_id,target);schedulePlay(room.seq);
+    }
+    else if(room.playing)player.loadVideoById(room.video_id,target+0.25);
+    else{cancelSched();player.cueVideoById(room.video_id,target);}
     setTimeout(()=>applyingRoom=false,2000);
   }else{
     /* Wahi gaana: reload kabhi nahi — sirf play/pause/seek/drift theek karo */
@@ -816,25 +852,65 @@ function applyRoom(room){
     const diff=target-cur;
     if(room.playing){
       wantPlay=true;
-      if(state===YT.PlayerState.PLAYING){
-        if(Math.abs(diff)>1.4&&Date.now()-lastDriftSeek>4000){
-          lastDriftSeek=Date.now();player.seekTo(target+0.25,true);
-        }
-      }else if(state!==YT.PlayerState.BUFFERING){
-        if(Math.abs(diff)>1.2)player.seekTo(target+0.3,true);
+      if(roomEffectiveAt&&serverNow()<roomEffectiveAt&&room.seq!==schedSeq){
+        /* Resume scheduled hai: sahi jagah ruk kar sabke saath chalao */
+        if(Math.abs(diff)>0.4)player.seekTo(target,true);
+        if(state===YT.PlayerState.PLAYING)player.pauseVideo();
+        schedulePlay(room.seq);
+      }else if(state===YT.PlayerState.PLAYING){
+        driftCorrect(diff,target);
+      }else if(state!==YT.PlayerState.BUFFERING&&!(roomEffectiveAt&&serverNow()<roomEffectiveAt)){
+        if(Math.abs(diff)>0.8)player.seekTo(target+0.2,true);
         player.playVideo();
       }
     }else{
-      wantPlay=false;
+      wantPlay=false;cancelSched();setRate(1);
       if(state===YT.PlayerState.PLAYING||state===YT.PlayerState.BUFFERING)player.pauseVideo();
-      if(Math.abs(diff)>0.8&&state!==YT.PlayerState.BUFFERING)player.seekTo(target,true);
+      if(Math.abs(diff)>0.5&&state!==YT.PlayerState.BUFFERING)player.seekTo(target,true);
     }
   }
   roomSeq=room.seq;
 }
+/* Drift: chhota farak speed se (seek ka jhatka nahi), bada farak seek se */
+function driftCorrect(diff,target){
+  if(Math.abs(diff)>1.2){
+    if(Date.now()-lastDriftSeek>2500){lastDriftSeek=Date.now();setRate(1);player.seekTo(target+0.2,true);}
+  }else if(diff>0.45)setRate(1.25);        /* peeche hai: thoda tez */
+  else if(diff<-0.45)setRate(0.75);        /* aage hai: thoda dheere */
+  else if(Math.abs(diff)<0.18)setRate(1);
+}
+setInterval(()=>{
+  if(!roomCode||isHost||!ready||!roomPlaying)return;
+  if(roomEffectiveAt&&serverNow()<roomEffectiveAt)return;
+  try{if(player.getPlayerState()===YT.PlayerState.PLAYING){
+    const t=roomTargetPos();driftCorrect(t-(player.getCurrentTime()||0),t);}}catch(e){}
+},700);
+/* SSE: host play/pause/seek server se turant push — polling ka 0.9s wait khatam */
+function startRoomSSE(){
+  stopRoomSSE();
+  if(!roomCode||!("EventSource" in window))return;
+  try{
+    roomSSE=new EventSource("/api/retro/room/events?code="+roomCode+"&id="+encodeURIComponent(myId)+"&name="+encodeURIComponent(myName()));
+    roomSSE.onopen=()=>{sseOpen=true;};
+    roomSSE.onerror=()=>{sseOpen=false;/* EventSource khud reconnect karega, tab tak poll fallback */};
+    roomSSE.onmessage=e=>{
+      sseOpen=true;
+      try{const d=JSON.parse(e.data);if(!d.room||d.room.code!==roomCode)return;
+        if(d.type==="sync"){
+          /* Sirf anchor fresh karo, UI/gaana disturb nahi */
+          if(d.room.server_now)roomPosAt=d.room.server_now;
+          roomPosBase=d.room.pos||0;roomEffectiveAt=d.room.effective_at||0;
+          if(!isHost)roomPlaying=!!d.room.playing;
+        }else applyRoom(d.room);
+      }catch(err){}
+    };
+  }catch(e){sseOpen=false;}
+}
+function stopRoomSSE(){if(roomSSE){try{roomSSE.close();}catch(e){}roomSSE=null;}sseOpen=false;}
 async function pollRoom(){
   if(!roomCode||roomPollBusy)return;
-  roomPollBusy=true;
+  if(sseOpen&&Date.now()-lastPollAt<4000)return;
+  lastPollAt=Date.now();roomPollBusy=true;
   const t0=Date.now();
   try{
     const r=await fetch("/api/retro/room?code="+roomCode+"&id="+encodeURIComponent(myId)+"&name="+encodeURIComponent(myName()),{cache:"no-store"});
@@ -849,11 +925,11 @@ async function pollRoom(){
   }catch(e){}
   roomPollBusy=false;
 }
-/* Tight sync: room me har 0.9 second check — host play/pause sabko turant mile */
+/* Poll sirf fallback hai (SSE band ho to 0.9s, SSE chale to 4s heartbeat) */
 setInterval(pollRoom,900);
 $("roomMakeBtn").onclick=async()=>{
   $("roomMakeBtn").textContent="⏳ Room ban raha hai…";
-  try{const d=await roomApi("create",{room_name:$("roomNameInput").value.trim()});if(d.ok){showRoom(d.room);roomSeq=d.room.seq;setChatScope("room");
+  try{const d=await roomApi("create",{room_name:$("roomNameInput").value.trim()});if(d.ok){showRoom(d.room);roomSeq=d.room.seq;startRoomSSE();syncClock();setChatScope("room");
     if(ready&&playing){const vd=player.getVideoData();if(vd&&vd.video_id)hostSync(vd.video_id,vd.title,player.getCurrentTime()||0);}
     $("now").textContent="🏠 Room ban gaya! Code doston ko bhejo, phir gaana chalao 🎶";
     document.querySelector(".stage").scrollIntoView({behavior:"smooth",block:"center"});}}
@@ -864,7 +940,7 @@ async function joinRoom(code){
   code=(code||"").trim().toUpperCase();if(!code)return;
   roomCode=code;
   try{const d=await roomApi("join");
-    if(d.ok){roomSeq=0;applyRoom(d.room);setChatScope("room");
+    if(d.ok){roomSeq=0;applyRoom(d.room);startRoomSSE();syncClock();setChatScope("room");
       $("now").textContent="🏠 "+(d.room.name||("Room "+code))+" me aa gaye! Host ka gaana bajega 🎶";}
     else{roomCode="";alert(d.error||"Room nahi mila, code check karo");}
   }catch(e){roomCode="";alert("Join nahi hua, phir try karo 🙏");}
@@ -873,6 +949,7 @@ $("roomJoinBtn").onclick=()=>joinRoom($("roomJoinCode").value);
 $("roomJoinCode").addEventListener("keydown",e=>{if(e.key==="Enter")joinRoom(e.target.value);});
 $("roomLeaveBtn").onclick=async()=>{
   try{await roomApi("leave");}catch(e){}
+  stopRoomSSE();cancelSched();setRate(1);
   roomCode="";isHost=false;roomPlaying=false;roomVideoId="";curRoomName="";localStorage.removeItem("retroRoom");
   $("roomInside").style.display="none";$("roomHome").style.display="block";setChatScope("all");
   $("now").textContent="Room se bahar aa gaye. Apna gaana chalao 🎶";
@@ -902,7 +979,7 @@ async function hostSync(videoId,title,pos){
   if(!roomCode||!isHost||applyingRoom||!videoId)return;
   roomVideoId=videoId;roomPlaying=true;
   try{const d=await roomApi("play",{video_id:videoId,title:title||"",pos:pos||0,queue:queue,mood:roomMood});
-    if(d.ok){roomSeq=d.room.seq;roomPosBase=d.room.pos;roomPosAt=d.room.server_now||Date.now()/1000;}}catch(e){}
+    if(d.ok){roomSeq=d.room.seq;roomPosBase=d.room.pos;roomPosAt=d.room.server_now||Date.now()/1000;roomEffectiveAt=d.room.effective_at||0;}}catch(e){}
 }
 async function hostPause(pos){
   if(!roomCode||!isHost)return;
@@ -920,7 +997,7 @@ async function hostResume(pos){
   if(!vid)return;
   roomVideoId=vid;
   try{const d=await roomApi("resume",{pos:pos||0,video_id:vid,title:(vd&&vd.title)||"",queue:queue});
-    if(d.ok){roomSeq=d.room.seq;roomPosBase=d.room.pos;roomPosAt=d.room.server_now||Date.now()/1000;}}catch(e){}
+    if(d.ok){roomSeq=d.room.seq;roomPosBase=d.room.pos;roomPosAt=d.room.server_now||Date.now()/1000;roomEffectiveAt=d.room.effective_at||0;}}catch(e){}
 }
 /* Host heartbeat: har 2 second sahi position server ko, taaki naya member
    bilkul sahi jagah se jude aur kisi ka gaana aage-peeche na ho */
@@ -929,7 +1006,7 @@ setInterval(()=>{
     const vd=player.getVideoData();
     if(vd&&vd.video_id)roomApi("sync",{video_id:vd.video_id,pos:player.getCurrentTime()||0}).catch(()=>{});
   }
-},2000);
+},1500);
 const _origPlayQueue=playQueue;
 playQueue=function(i){_origPlayQueue(i);if(queue[i])hostSync(queue[i].id,queue[i].title,0);};
 /* AI mood yaad rakho taaki room me usi type ka gaana chalta rahe */
