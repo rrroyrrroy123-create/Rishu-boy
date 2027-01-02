@@ -506,6 +506,7 @@ CATS.forEach((c,i)=>{
 function randomIndex(){try{const pl=player&&player.getPlaylist();if(pl&&pl.length>1)return Math.floor(Math.random()*Math.min(pl.length,60));}catch(e){}return Math.floor(Math.random()*40);}
 function loadShuffled(){wantPlay=true;playlistMode=true;queue=[];queuePos=-1;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:shuffle?randomIndex():0});started=true;setTimeout(()=>{try{player.setShuffle(shuffle);}catch(e){}},700);}
 function selectCat(i,autoplay){
+  if(autoplay&&typeof roomCode!=="undefined"&&roomCode&&!isHost){$("now").textContent="🎧 Room me host gaana chala raha hai — sab ek saath suno";return;}
   cur=i;
   document.querySelectorAll(".pill").forEach((el,j)=>el.classList.toggle("on",j===i));
   $("catLabel").textContent=CATS[i].sub;
@@ -529,8 +530,8 @@ function onYouTubeIframeAPIReady(){
             const md=player.getVideoData();
             navigator.mediaSession.metadata=new MediaMetadata({title:(md&&md.title)||"DJ Boy",artist:"DJ Boy",album:"DJ Boy",
               artwork:md&&md.video_id?[{src:"https://i.ytimg.com/vi/"+md.video_id+"/hqdefault.jpg",sizes:"480x360",type:"image/jpeg"}]:[]});
-            navigator.mediaSession.setActionHandler("play",()=>{wantPlay=true;keepAlive(true);player.playVideo();});
-            navigator.mediaSession.setActionHandler("pause",()=>{wantPlay=false;keepAlive(false);wakeLock(false);player.pauseVideo();});
+            navigator.mediaSession.setActionHandler("play",()=>{if(!playing)$("playBtn").click();});
+            navigator.mediaSession.setActionHandler("pause",()=>{if(playing)$("playBtn").click();});
             navigator.mediaSession.setActionHandler("nexttrack",()=>$("nextBtn").click());
             navigator.mediaSession.setActionHandler("previoustrack",()=>$("prevBtn").click());
             navigator.mediaSession.setActionHandler("seekbackward",d=>{try{player.seekTo(Math.max(0,player.getCurrentTime()-(d.seekOffset||10)),true);}catch(e){}});
@@ -557,7 +558,7 @@ function onYouTubeIframeAPIReady(){
             if(curTrack&&curTrack.id!==d.video_id&&!backNav){backStack.push(curTrack);if(backStack.length>30)backStack.shift();}
             curTrack={id:d.video_id,title:d.title||""};
             const wasRepeat=markPlayed(d.video_id);lastVideoId=d.video_id;
-            if(wasRepeat&&!userPick&&!backNav){ /* wahi gaana phir — skip, repeat nahi hoga */
+            if(wasRepeat&&!userPick&&!backNav&&!(roomCode&&!isHost)){ /* wahi gaana phir — skip, repeat nahi hoga */
               $("now").textContent="🔁 Repeat gaana skip kiya, agla laga raha hoon…";
               setTimeout(()=>{if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();},500);
             }
@@ -566,13 +567,15 @@ function onYouTubeIframeAPIReady(){
           if(d&&d.title)$("now").textContent=d.title;}
         if(e.data===YT.PlayerState.PLAYING&&roomCode&&isHost&&!applyingRoom){
           const dd=player.getVideoData();
-          if(dd&&dd.video_id&&dd.video_id!==roomVideoId)hostSync(dd.video_id,dd.title);
+          if(dd&&dd.video_id&&dd.video_id!==roomVideoId)hostSync(dd.video_id,dd.title,player.getCurrentTime()||0);
+          else if(dd&&dd.video_id&&!roomPlaying)hostResume(player.getCurrentTime()||0);
         }
-        if(e.data===YT.PlayerState.PAUSED&&roomCode&&isHost&&!applyingRoom&&!wantPlay&&!document.hidden){
-          roomApi("pause",{pos:player.getCurrentTime()}).catch(()=>{});
+        if(e.data===YT.PlayerState.PAUSED&&roomCode&&isHost&&!applyingRoom&&!wantPlay&&roomPlaying){
+          hostPause(player.getCurrentTime()||0);
         }
         if(e.data===YT.PlayerState.ENDED){
-          if(loop){player.seekTo(0);player.playVideo();}
+          if(roomCode&&!isHost){wantPlay=false;}
+          else if(loop){player.seekTo(0);player.playVideo();}
           else if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);
           else if(roomCode&&isHost&&roomAiOn){
             /* AI DJ: usi type ka agla gaana apne aap lagaye, gaana rukega nahi */
@@ -584,16 +587,28 @@ function onYouTubeIframeAPIReady(){
           }
         }
       },
-      onError:()=>setTimeout(()=>{if(!player)return;if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else if(playlistMode)player.nextVideo();else{loadShuffled();}},800)
+      onError:()=>setTimeout(()=>{if(!player||(roomCode&&!isHost))return;if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else if(playlistMode)player.nextVideo();else{loadShuffled();}},800)
     }});
 }
 $("playBtn").onclick=()=>{if(!ready)return;
-  if(playing){wantPlay=false;savePos();keepAlive(false);wakeLock(false);player.pauseVideo();}
-  else{wantPlay=true;if(!started){loadShuffled();}else resumeSame();}};
-$("nextBtn").onclick=()=>{if(!ready)return;started=true;wantPlay=true;
+  if(roomCode&&!isHost){
+    /* Guest: sirf host control karega, taaki sab ek saath rahe */
+    if(roomPlaying&&!playing){wantPlay=true;started=true;
+      try{const t=roomTargetPos();if(Math.abs((player.getCurrentTime()||0)-t)>1.2)player.seekTo(t+0.3,true);}catch(e){}
+      player.playVideo();}
+    else $("now").textContent=roomPlaying?"🎧 Host ne chalaya hai — sab ek saath sun rahe hain":"⏸ Host ne roka hai — host chalaye to sabke phone me chalega";
+    return;
+  }
+  if(playing){wantPlay=false;savePos();keepAlive(false);wakeLock(false);
+    if(roomCode&&isHost)hostPause(player.getCurrentTime()||0);
+    player.pauseVideo();}
+  else{wantPlay=true;
+    if(roomCode&&isHost&&started){hostResume(player.getCurrentTime()||0);resumeSame();}
+    else if(!started){loadShuffled();}else resumeSame();}};
+$("nextBtn").onclick=()=>{if(!ready)return;if(roomCode&&!isHost){$("now").textContent="🎧 Room me sirf host gaana badlega";return;}started=true;wantPlay=true;
   if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();};
-$("prevBtn").onclick=()=>{if(!ready)return;started=true;wantPlay=true;
-  try{if(player.getCurrentTime()>4){player.seekTo(0);player.playVideo();return;}}catch(e){}
+$("prevBtn").onclick=()=>{if(!ready)return;if(roomCode&&!isHost){$("now").textContent="🎧 Room me sirf host gaana badlega";return;}started=true;wantPlay=true;
+  try{if(player.getCurrentTime()>4){player.seekTo(0);player.playVideo();if(roomCode&&isHost)roomApi("seek",{pos:0,playing:true}).then(d=>{if(d.ok){roomSeq=d.room.seq;roomPlaying=true;}}).catch(()=>{});return;}}catch(e){}
   const prev=backStack.pop();
   if(prev){backNav=true;userPick=true;playlistMode=false;
     $("now").textContent=prev.title||"Pichhla gaana 🎶";player.loadVideoById(prev.id);return;}
@@ -615,6 +630,7 @@ heartbeat();setInterval(()=>{if(!document.hidden)heartbeat();},20000);
 
 function playQueue(i){
   if(!ready||!queue[i])return;
+  if(typeof roomCode!=="undefined"&&roomCode&&!isHost){$("now").textContent="🎧 Room me sirf host gaana badlega";return;}
   queuePos=i;started=true;wantPlay=true;userPick=true;playlistMode=false;
   document.querySelectorAll("#results li,#topResults li").forEach(el=>el.classList.toggle("on",Number(el.dataset.i)===i));
   $("catLabel").textContent="Tumhari Choice";
@@ -739,6 +755,11 @@ $("chatName").addEventListener("input",e=>localStorage.setItem("retroName",e.tar
 
 /* --- Custom Room: host gaana chalaye, sabke phone me sync --- */
 let roomCode="",isHost=false,roomSeq=0,roomVideoId="",roomAiOn=true,roomMood="",applyingRoom=false;
+let roomPlaying=false,roomPosBase=0,roomPosAt=0,serverOffset=0,lastDriftSeek=0,roomPollBusy=false;
+function roomTargetPos(){
+  if(!roomPlaying)return roomPosBase;
+  return Math.max(0,roomPosBase+((Date.now()/1000+serverOffset)-roomPosAt));
+}
 function myName(){return $("chatName").value.trim()||localStorage.getItem("retroName")||"Guest";}
 async function roomApi(action,extra){
   const r=await fetch("/api/retro/room",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -763,34 +784,77 @@ function showRoom(room){
   localStorage.setItem("retroRoom",room.code);
 }
 function applyRoom(room){
+  const wasHost=isHost;
   showRoom(room);
-  if(isHost||!ready)return;
-  if(room.video_id&&room.seq!==roomSeq){
-    roomSeq=room.seq;roomVideoId=room.video_id;applyingRoom=true;started=true;
-    playlistMode=false;queue=room.queue||[];queuePos=queue.findIndex(q=>q.id===room.video_id);
+  /* server time se apni ghadi ka farak yaad rakho — position sahi milegi */
+  if(room.server_now)roomPosAt=room.server_now;
+  roomPosBase=room.pos||0;roomPlaying=!!room.playing;
+  if(isHost){
+    if(!wasHost&&ready){const d=player.getVideoData();
+      if(d&&d.video_id&&playing)hostSync(d.video_id,d.title,player.getCurrentTime()||0);}
+    roomSeq=room.seq;return;
+  }
+  if(!ready||!room.video_id){roomSeq=room.seq;return;}
+  started=true;playlistMode=false;
+  const curId=(player.getVideoData()||{}).video_id||"";
+  const target=roomTargetPos();
+  if(room.video_id!==curId){
+    /* Naya gaana (ya naya member join): sahi jagah se load, dusro ko disturb nahi */
+    roomVideoId=room.video_id;applyingRoom=true;
+    queue=room.queue||[];queuePos=queue.findIndex(q=>q.id===room.video_id);
     $("catLabel").textContent="🏠 "+(room.name||("Room "+room.code));
     $("now").textContent=room.title||"Room ka gaana 🎶";
     wantPlay=!!room.playing;
-    if(room.playing)player.loadVideoById(room.video_id,Math.max(0,room.pos||0));
-    else{player.cueVideoById(room.video_id,Math.max(0,room.pos||0));}
-    setTimeout(()=>applyingRoom=false,1500);
-  }else if(room.video_id&&!room.playing&&playing){wantPlay=false;savePos();player.pauseVideo();}
-  else if(room.video_id&&room.playing&&!playing&&started){wantPlay=true;player.playVideo();}
+    if(room.playing)player.loadVideoById(room.video_id,target+0.6);
+    else player.cueVideoById(room.video_id,target);
+    setTimeout(()=>applyingRoom=false,2000);
+  }else{
+    /* Wahi gaana: reload kabhi nahi — sirf play/pause/seek/drift theek karo */
+    roomVideoId=room.video_id;
+    const state=player.getPlayerState();
+    const cur=player.getCurrentTime()||0;
+    const diff=target-cur;
+    if(room.playing){
+      wantPlay=true;
+      if(state===YT.PlayerState.PLAYING){
+        if(Math.abs(diff)>1.4&&Date.now()-lastDriftSeek>4000){
+          lastDriftSeek=Date.now();player.seekTo(target+0.25,true);
+        }
+      }else if(state!==YT.PlayerState.BUFFERING){
+        if(Math.abs(diff)>1.2)player.seekTo(target+0.3,true);
+        player.playVideo();
+      }
+    }else{
+      wantPlay=false;
+      if(state===YT.PlayerState.PLAYING||state===YT.PlayerState.BUFFERING)player.pauseVideo();
+      if(Math.abs(diff)>0.8&&state!==YT.PlayerState.BUFFERING)player.seekTo(target,true);
+    }
+  }
+  roomSeq=room.seq;
 }
 async function pollRoom(){
-  if(!roomCode)return;
+  if(!roomCode||roomPollBusy)return;
+  roomPollBusy=true;
+  const t0=Date.now();
   try{
-    const r=await fetch("/api/retro/room?code="+roomCode+"&id="+encodeURIComponent(myId)+"&name="+encodeURIComponent(myName()));
+    const r=await fetch("/api/retro/room?code="+roomCode+"&id="+encodeURIComponent(myId)+"&name="+encodeURIComponent(myName()),{cache:"no-store"});
     const d=await r.json();
+    if(d.ok&&d.room.server_now){
+      /* aadha round-trip jodkar server time ka andaza */
+      serverOffset=(d.room.server_now+(Date.now()-t0)/2000)-Date.now()/1000;
+    }
     if(d.ok){applyRoom(d.room);if(d.live)$("liveCornerCount").textContent=d.live;}
-    else{roomCode="";curRoomName="";localStorage.removeItem("retroRoom");
+    else{roomCode="";roomPlaying=false;curRoomName="";localStorage.removeItem("retroRoom");
       $("roomInside").style.display="none";$("roomHome").style.display="block";setChatScope("all");}
   }catch(e){}
+  roomPollBusy=false;
 }
-setInterval(()=>{if(!document.hidden)pollRoom();},3000);
+/* Tight sync: room me har 0.9 second check — host play/pause sabko turant mile */
+setInterval(pollRoom,900);
 $("roomMakeBtn").onclick=async()=>{
   $("roomMakeBtn").textContent="⏳ Room ban raha hai…";
   try{const d=await roomApi("create",{room_name:$("roomNameInput").value.trim()});if(d.ok){showRoom(d.room);roomSeq=d.room.seq;setChatScope("room");
+    if(ready&&playing){const vd=player.getVideoData();if(vd&&vd.video_id)hostSync(vd.video_id,vd.title,player.getCurrentTime()||0);}
     $("now").textContent="🏠 Room ban gaya! Code doston ko bhejo, phir gaana chalao 🎶";
     document.querySelector(".stage").scrollIntoView({behavior:"smooth",block:"center"});}}
   catch(e){alert("Room nahi bana, phir try karo 🙏");}
@@ -809,7 +873,7 @@ $("roomJoinBtn").onclick=()=>joinRoom($("roomJoinCode").value);
 $("roomJoinCode").addEventListener("keydown",e=>{if(e.key==="Enter")joinRoom(e.target.value);});
 $("roomLeaveBtn").onclick=async()=>{
   try{await roomApi("leave");}catch(e){}
-  roomCode="";isHost=false;curRoomName="";localStorage.removeItem("retroRoom");
+  roomCode="";isHost=false;roomPlaying=false;roomVideoId="";curRoomName="";localStorage.removeItem("retroRoom");
   $("roomInside").style.display="none";$("roomHome").style.display="block";setChatScope("all");
   $("now").textContent="Room se bahar aa gaye. Apna gaana chalao 🎶";
 };
@@ -833,15 +897,41 @@ $("roomAi").onchange=async e=>{
   roomAiOn=e.target.checked;
   if(roomCode&&isHost){try{await roomApi("ai",{ai:roomAiOn,mood:roomMood});}catch(err){}}
 };
-/* Host jo chalaye wahi room me sync ho */
-async function hostSync(videoId,title){
+/* Host jo chalaye wahi room me sync ho — play, pause, resume sab turant */
+async function hostSync(videoId,title,pos){
   if(!roomCode||!isHost||applyingRoom||!videoId)return;
-  roomVideoId=videoId;
-  try{const d=await roomApi("play",{video_id:videoId,title:title||"",pos:0,queue:queue,mood:roomMood});
-    if(d.ok)roomSeq=d.room.seq;}catch(e){}
+  roomVideoId=videoId;roomPlaying=true;
+  try{const d=await roomApi("play",{video_id:videoId,title:title||"",pos:pos||0,queue:queue,mood:roomMood});
+    if(d.ok){roomSeq=d.room.seq;roomPosBase=d.room.pos;roomPosAt=d.room.server_now||Date.now()/1000;}}catch(e){}
 }
+async function hostPause(pos){
+  if(!roomCode||!isHost)return;
+  roomPlaying=false;roomPosBase=pos||0;
+  const vd=ready?player.getVideoData():null;
+  try{const d=await roomApi("pause",{pos:pos||0,video_id:(vd&&vd.video_id)||roomVideoId,title:(vd&&vd.title)||""});
+    if(d.ok)roomSeq=d.room.seq;}catch(e){}
+  pollRoom();
+}
+async function hostResume(pos){
+  if(!roomCode||!isHost)return;
+  roomPlaying=true;
+  const vd=ready?player.getVideoData():null;
+  const vid=(vd&&vd.video_id)||roomVideoId;
+  if(!vid)return;
+  roomVideoId=vid;
+  try{const d=await roomApi("resume",{pos:pos||0,video_id:vid,title:(vd&&vd.title)||"",queue:queue});
+    if(d.ok){roomSeq=d.room.seq;roomPosBase=d.room.pos;roomPosAt=d.room.server_now||Date.now()/1000;}}catch(e){}
+}
+/* Host heartbeat: har 2 second sahi position server ko, taaki naya member
+   bilkul sahi jagah se jude aur kisi ka gaana aage-peeche na ho */
+setInterval(()=>{
+  if(roomCode&&isHost&&ready&&playing&&roomPlaying){
+    const vd=player.getVideoData();
+    if(vd&&vd.video_id)roomApi("sync",{video_id:vd.video_id,pos:player.getCurrentTime()||0}).catch(()=>{});
+  }
+},2000);
 const _origPlayQueue=playQueue;
-playQueue=function(i){_origPlayQueue(i);if(queue[i])hostSync(queue[i].id,queue[i].title);};
+playQueue=function(i){_origPlayQueue(i);if(queue[i])hostSync(queue[i].id,queue[i].title,0);};
 /* AI mood yaad rakho taaki room me usi type ka gaana chalta rahe */
 const _origDoAI=doAI;
 doAI=async function(){roomMood=$("aiInput").value.trim();await _origDoAI();};

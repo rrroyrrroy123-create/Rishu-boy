@@ -40,7 +40,7 @@ _RETRO_ROOMS: dict[str, dict] = {}
 
 def _room_public(room: dict) -> dict:
     now=time.time()
-    members={k:v for k,v in room["members"].items() if now-v["t"]<25}
+    members={k:v for k,v in room["members"].items() if now-v["t"]<90}
     room["members"]=members
     if room["host"] not in members and members:
         room["host"]=next(iter(members))
@@ -52,7 +52,7 @@ def _room_public(room: dict) -> dict:
     return {"code":room["code"],"name":room.get("name") or "DJ Boy Room","host":room["host"],"members":len(members)+extra,
       "names":names,
       "video_id":room.get("video_id",""),"title":room.get("title",""),
-      "playing":bool(room.get("playing")),"pos":round(pos,1),
+      "playing":bool(room.get("playing")),"pos":round(pos,2),"server_now":round(now,3),
       "queue":room.get("queue",[]),"ai":bool(room.get("ai",True)),
       "mood":room.get("mood",""),"seq":room.get("seq",0)}
 
@@ -350,32 +350,52 @@ class HealthHandler(BaseHTTPRequestHandler):
                 if action=="join":
                     return self._json({"ok":True,"room":_room_public(room)})
                 if action=="leave":
+                    was_host=(vid==room["host"])
                     room["members"].pop(vid,None)
+                    if was_host and room["members"]:
+                        room["host"]=next(iter(room["members"]))
                     return self._json({"ok":True,"room":_room_public(room)})
                 # Sirf host control kare; host gayab ho to _room_public naya host bana deta hai
                 _room_public(room)
                 if vid!=room["host"]:
                     return self._json({"ok":False,"error":"Sirf room banane wala gaana badal sakta hai","room":_room_public(room)},403)
+                def _pos(v,fallback=0):
+                    try: return max(0.0,min(86400.0,float(v)))
+                    except Exception: return fallback
                 if action=="rename":
                     rname=re.sub(r"[<>]","",str(data.get("room_name") or ""))[:40].strip()
                     if not rname:
                         return self._json({"ok":False,"error":"Room ka naam likho","room":_room_public(room)},400)
-                    room["name"]=rname; room["seq"]+=1
+                    room["name"]=rname
                 elif action=="play":
                     room["video_id"]=re.sub(r"[^\w-]","",str(data.get("video_id") or ""))[:20]
                     room["title"]=str(data.get("title") or "")[:140]
-                    room["playing"]=True; room["pos"]=float(data.get("pos") or 0); room["started_at"]=now
+                    room["playing"]=True; room["pos"]=_pos(data.get("pos"),0); room["started_at"]=now
                     if isinstance(data.get("queue"),list): room["queue"]=data["queue"][:20]
                     if data.get("mood") is not None: room["mood"]=str(data.get("mood"))[:120]
                     room["seq"]+=1
                 elif action=="pause":
-                    room["pos"]=float(data.get("pos") or room.get("pos",0)); room["playing"]=False; room["started_at"]=0; room["seq"]+=1
+                    if data.get("video_id"): room["video_id"]=re.sub(r"[^\w-]","",str(data.get("video_id")))[:20]
+                    if data.get("title"): room["title"]=str(data.get("title"))[:140]
+                    room["pos"]=_pos(data.get("pos"),room.get("pos",0)) if data.get("pos") is not None else room.get("pos",0)
+                    room["playing"]=False; room["started_at"]=0; room["seq"]+=1
                 elif action=="resume":
-                    room["pos"]=float(data.get("pos") or room.get("pos",0)); room["playing"]=True; room["started_at"]=now; room["seq"]+=1
+                    if data.get("video_id"): room["video_id"]=re.sub(r"[^\w-]","",str(data.get("video_id")))[:20]
+                    if data.get("title"): room["title"]=str(data.get("title"))[:140]
+                    room["pos"]=_pos(data.get("pos"),room.get("pos",0)) if data.get("pos") is not None else room.get("pos",0)
+                    room["playing"]=True; room["started_at"]=now; room["seq"]+=1
+                elif action=="seek":
+                    room["pos"]=_pos(data.get("pos"),0); room["playing"]=bool(data.get("playing",True))
+                    room["started_at"]=now if room["playing"] else 0; room["seq"]+=1
+                elif action=="sync":
+                    # Host heartbeat: sahi position yaad rakho, seq NA badhao
+                    # taaki member join/drift par kisi ka gaana reload na ho.
+                    vid2=re.sub(r"[^\w-]","",str(data.get("video_id") or ""))[:20]
+                    if room.get("playing") and (not vid2 or vid2==room.get("video_id")):
+                        room["pos"]=_pos(data.get("pos"),room.get("pos",0)); room["started_at"]=now
                 elif action=="ai":
                     room["ai"]=bool(data.get("ai",True))
                     if data.get("mood") is not None: room["mood"]=str(data.get("mood"))[:120]
-                    room["seq"]+=1
                 return self._json({"ok":True,"room":_room_public(room)})
         if path == "/api/retro/ai":
             query, reply, mode = _gemini_song_query(str(data.get("prompt") or ""))
