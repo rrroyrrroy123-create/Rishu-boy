@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DJ Boy — Non-Stop Gaane, Salon Radio Style</title>
+<title>DJ Boy — Non-Stop Gaane</title>
 <meta name="description" content="DJ Boy — ek click me non-stop gaane. Golden Era, 90s, Salon, Punjabi, Lo-fi, custom room aur live chat. Bilkul free.">
 <link rel="canonical" href="https://djboy.dpdns.org/">
 <meta property="og:site_name" content="DJ Boy">
@@ -11,7 +11,7 @@
 <meta property="og:description" content="DJ Boy par ek click me gaana search karo aur suno. Apna room banao, doston ke saath ek saath suno.">
 <meta property="og:url" content="https://djboy.dpdns.org/">
 <meta name="application-name" content="DJ Boy">
-<meta name="theme-color" content="#140d05">
+<meta name="theme-color" content="#2563eb">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -335,6 +335,115 @@ footer{color:#7a5a35}footer a{color:#a52a21}
  .pill,.modeBtn,.btn,.chip,.bgBtn,.chatTabs button,.row input,#results li,.resultsList li,.msg{
   backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
 }
+
+/* ===== Photo jaisa blue liquid-glass UI (Roy reference) — features same ===== */
+:root{--gold:#1d4ed8;--cream:#0f172a;--muted:#33507e;--red:#0f172a;--pink:#2563eb;--glass:rgba(219,234,254,.55)}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",Roboto,sans-serif;color:#0f172a;
+ background:radial-gradient(130% 62% at 50% -18%,#bae6fd 0%,#38bdf8 34%,transparent 62%),
+ radial-gradient(90% 55% at 85% 30%,rgba(168,85,247,.35),transparent 60%),
+ linear-gradient(180deg,#dbeafe 0%,#60a5fa 30%,#2563eb 62%,#1e40af 100%);
+ background-attachment:scroll;min-height:100dvh}
+body.playing{animation:none}
+.wrap{max-width:560px;padding:20px 18px 124px}
+.glassIcon,.quote,.steps,.ring,.eq{display:none!important}
+.logo{color:rgba(15,23,42,.72);letter-spacing:3px;font-size:12px;font-weight:700}
+h1{color:#0b1e4b;background:none;-webkit-text-fill-color:#0b1e4b;font-family:inherit;font-size:44px;letter-spacing:-1.5px;text-shadow:0 1px 0 rgba(255,255,255,.5);margin:2px 0}
+.tag{color:rgba(15,23,42,.78);font-style:normal;font-size:15px;font-weight:600}
+.live{background:rgba(219,234,254,.55)!important;border:1px solid rgba(255,255,255,.75)!important;color:#1e3a8a!important;
+ backdrop-filter:blur(10px) saturate(170%);-webkit-backdrop-filter:blur(10px) saturate(170%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 8px 22px rgba(30,64,175,.25);margin:12px 0 18px}
+.liveCorner{background:rgba(219,234,254,.62)!important;border:1px solid rgba(255,255,255,.8)!important;color:#1e3a8a!important;
+ backdrop-filter:blur(10px) saturate(170%);-webkit-backdrop-filter:blur(10px) saturate(170%);box-shadow:0 8px 22px rgba(30,64,175,.3)}
+.liveCorner b{color:#1d4ed8}
+/* Glass search pill — photo jaisa */
+.topSearch{max-width:520px;margin:0 auto 16px}
+.topSearch label{display:none}
+.topSearch .row{background:var(--glass);border:1px solid rgba(255,255,255,.8);border-radius:999px;padding:5px 6px 5px 20px;
+ backdrop-filter:blur(12px) saturate(180%);-webkit-backdrop-filter:blur(12px) saturate(180%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.95),inset 0 -8px 16px rgba(255,255,255,.25),0 14px 34px rgba(30,64,175,.35);align-items:center}
+.topSearch .row input{background:transparent!important;border:0!important;box-shadow:none!important;color:#0f172a!important;
+ font-size:17px;padding:12px 4px;min-height:48px;backdrop-filter:none!important}
+.topSearch .row input::placeholder{color:rgba(15,23,42,.55)}
+.topSearch .go{background:rgba(255,255,255,.55)!important;color:#1e3a8a!important;border-radius:999px;box-shadow:none;min-height:48px;padding:10px 18px}
+/* Glass player card — album art left, song right */
+.playerCard{max-width:520px;margin:0 auto;background:var(--glass);border:1px solid rgba(255,255,255,.8);border-radius:34px;
+ padding:22px 22px 16px;text-align:left;backdrop-filter:blur(14px) saturate(180%);-webkit-backdrop-filter:blur(14px) saturate(180%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.95),inset 0 -14px 28px rgba(255,255,255,.22),0 24px 54px rgba(30,64,175,.42)}
+.playerTop{display:flex;gap:18px;align-items:center}
+.stage{width:96px;flex:0 0 96px;aspect-ratio:1;margin:0;transition:none}
+.disc{display:none}
+.center{inset:0;border-radius:20px;border:1px solid rgba(255,255,255,.7);overflow:hidden;
+ background:linear-gradient(145deg,#fbbf24,#ec4899 45%,#6366f1);box-shadow:0 10px 24px rgba(30,64,175,.35);transform:none}
+.center .fallback{color:#fff;font-size:15px;letter-spacing:1px}
+body.mp4 .playerTop{flex-direction:column;align-items:stretch}
+body.mp4 .stage{width:100%;flex:none;aspect-ratio:16/9}
+body.mp4 .center{inset:0;border-radius:22px}
+body:not([data-page="1"]) .stage{width:76px;flex-basis:76px;margin:0}
+body.mp4:not([data-page="1"]) .stage{width:100%}
+.trackMeta{min-width:0;flex:1}
+#catLabel{color:rgba(15,23,42,.62);font-size:12px;letter-spacing:2px;margin:0;text-transform:uppercase;font-weight:700}
+#now{color:#0f172a;font-size:21px;font-weight:800;line-height:1.25;min-height:0;padding:4px 0 0;
+ display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.progressRow{display:flex;align-items:center;gap:12px;margin:20px 2px 4px;color:rgba(15,23,42,.72);font-size:14px;font-variant-numeric:tabular-nums}
+.progressTrack{flex:1;height:26px;display:flex;align-items:center;cursor:pointer}
+.progressTrack::before{content:"";position:absolute}
+#progressFill{height:5px;width:0%;border-radius:99px;background:#0f172a;position:relative}
+.progressTrack{background:linear-gradient(rgba(15,23,42,.22),rgba(15,23,42,.22)) center/100% 5px no-repeat;border-radius:99px}
+.controls{gap:8px;margin:8px 0 2px}
+.btn{background:transparent!important;border:0!important;box-shadow:none!important;color:#0f172a!important;
+ width:58px;height:58px;font-size:26px;backdrop-filter:none!important}
+.btn.small{width:46px;height:46px;font-size:19px;opacity:.75}
+.btn.small.on{background:rgba(255,255,255,.65)!important;color:#1d4ed8!important;opacity:1}
+#playBtn{width:76px;height:76px;font-size:40px;background:transparent!important;color:#0f172a!important;box-shadow:none!important;animation:none!important}
+#playLabel{text-align:center;color:rgba(15,23,42,.66);font-size:13px;letter-spacing:2px}
+.modeRow{margin:12px 0 2px;gap:8px}
+.modeBtn{background:rgba(255,255,255,.38)!important;border:1px solid rgba(255,255,255,.7)!important;color:#1e3a8a!important;
+ border-radius:999px;padding:9px 6px;font-size:14px;min-height:48px;box-shadow:none;backdrop-filter:none!important}
+.modeBtn.on{background:rgba(255,255,255,.82)!important;color:#1e40af!important}
+.bgRow{margin:10px 0 4px;text-align:center}
+.bgBtn{background:rgba(255,255,255,.45);border:1px solid rgba(255,255,255,.75);color:#1e3a8a;border-radius:999px;
+ padding:9px 18px;font-family:inherit;font-size:14px;font-weight:700;cursor:pointer;box-shadow:none}
+.bgHint{color:rgba(15,23,42,.66)}
+/* Tint slider jaisa volume pill */
+.tintPill{max-width:440px;margin:16px auto 4px;display:flex;align-items:center;gap:14px;color:#0f172a;font-weight:700;
+ background:var(--glass);border:1px solid rgba(255,255,255,.8);border-radius:999px;padding:14px 22px;
+ backdrop-filter:blur(12px) saturate(180%);-webkit-backdrop-filter:blur(12px) saturate(180%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 14px 34px rgba(30,64,175,.35)}
+.tintPill input[type=range]{flex:1;width:auto;accent-color:#0f172a;height:28px}
+.tintPill b{min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
+.pills{margin:18px 0 4px;gap:9px}
+.pill{background:rgba(219,234,254,.5)!important;border:1px solid rgba(255,255,255,.75)!important;color:#1e3a8a!important;
+ backdrop-filter:none!important;box-shadow:0 8px 20px rgba(30,64,175,.25);min-height:50px;font-weight:700}
+.pill.on{background:rgba(255,255,255,.9)!important;color:#1e40af!important}
+.card{background:rgba(219,234,254,.58)!important;border:1px solid rgba(255,255,255,.8)!important;color:#0f172a!important;
+ border-radius:28px;backdrop-filter:blur(12px) saturate(170%);-webkit-backdrop-filter:blur(12px) saturate(170%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 18px 40px rgba(30,64,175,.35)}
+.card h2{color:#1e3a8a}
+.chatHint,#aiReply{color:rgba(15,23,42,.72)}
+.row input{background:rgba(255,255,255,.55)!important;border:1px solid rgba(255,255,255,.8)!important;color:#0f172a!important;box-shadow:none;backdrop-filter:none!important}
+.row input::placeholder{color:rgba(15,23,42,.55)}
+.go,.roomJoin{background:rgba(255,255,255,.85)!important;color:#1e40af!important;box-shadow:0 8px 20px rgba(30,64,175,.25)}
+.roomMake{background:#1d4ed8!important;color:#fff!important;box-shadow:0 12px 28px rgba(29,78,216,.45)}
+.chip,.msg,#results li,.resultsList li{background:rgba(255,255,255,.45)!important;border:1px solid rgba(255,255,255,.7)!important;color:#0f172a!important;backdrop-filter:none!important;box-shadow:none}
+.msg b{color:#1d4ed8}
+.chatTabs button{background:rgba(255,255,255,.4);border:1px solid rgba(255,255,255,.75);color:#1e3a8a}
+.chatTabs button.on{background:rgba(255,255,255,.9);color:#1e40af}
+#roomCode{color:#1d4ed8}#roomName{color:#1e3a8a}
+footer{color:rgba(255,255,255,.9)}footer a{color:#fff;font-weight:700}
+.glassNav{background:rgba(219,234,254,.6);border:1px solid rgba(255,255,255,.85);border-radius:999px;
+ backdrop-filter:blur(14px) saturate(180%);-webkit-backdrop-filter:blur(14px) saturate(180%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 20px 44px rgba(30,64,175,.45);width:min(94vw,480px)}
+.glassNav button{color:#1e3a8a;border-radius:999px}
+.glassNav button.on{background:rgba(255,255,255,.88);color:#1e40af;box-shadow:0 6px 16px rgba(30,64,175,.25)}
+@media (max-width:700px){
+ .wrap{padding:16px 14px 124px}h1{font-size:38px}
+ .playerCard{padding:18px 18px 14px;border-radius:30px}
+ .stage{width:84px;flex-basis:84px}body.mp4 .stage{width:100%}
+ #now{font-size:19px}.controls{gap:2px}.btn{width:52px;height:52px}#playBtn{width:70px;height:70px}
+ .topSearch .go{padding:10px 14px}
+ /* Phone lag na ho: sirf bade glass surface par halka blur */
+ .card{backdrop-filter:blur(8px) saturate(160%);-webkit-backdrop-filter:blur(8px) saturate(160%)}
+}
 </style>
 </head>
 <body data-page="1">
@@ -348,16 +457,6 @@ footer{color:#7a5a35}footer a{color:#a52a21}
   <span class="live"><i></i> ON AIR • Bilkul Free</span>
   <p class="steps pageSec p1">1️⃣ Play ke upar gaana <b>search</b> karo &nbsp; 2️⃣ Gaane par tap karo, ya bada <b style="color:#ff6b5e">lal button</b> dabao &nbsp; 3️⃣ Gaana bajega 🎶</p>
 
-  <div class="stage" id="stage">
-    <div class="ring"></div><div class="ring r2"></div>
-    <div class="disc"></div>
-    <div class="center"><div class="fallback">DJ<br>BOY</div><div id="player"></div></div>
-  </div>
-
-  <div id="catLabel">Golden Era — Old Bollywood</div>
-  <div id="now">Play dabao, gaane shuru 🎶</div>
-  <div class="eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-
   <div class="topSearch pageSec p1">
     <label for="topSearchInput">🔍 Gaana Yahan Search Karein</label>
     <div class="row">
@@ -366,6 +465,21 @@ footer{color:#7a5a35}footer a{color:#a52a21}
     </div>
     <ul id="topResults" class="resultsList"></ul>
   </div>
+  <section class="playerCard" aria-label="DJ Boy player">
+  <div class="playerTop">
+  <div class="stage" id="stage">
+    <div class="ring"></div><div class="ring r2"></div>
+    <div class="disc"></div>
+    <div class="center"><div class="fallback">DJ<br>BOY</div><div id="player"></div></div>
+  </div>
+
+  <div class="trackMeta">
+  <div id="catLabel">Golden Era — Old Bollywood</div>
+  <div id="now">Play dabao, gaane shuru 🎶</div>
+  <div class="eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  </div></div>
+  <div class="progressRow"><span id="timeNow">0:00</span><div class="progressTrack" id="progressTrack" role="slider" aria-label="Gaana aage peeche karo"><div id="progressFill"></div></div><span id="timeLeft">-0:00</span></div>
+
 
   <div class="modeRow">
     <button class="modeBtn on" id="mp3Btn">🎧 MP3<br><small>Sirf Gaana</small></button>
@@ -380,7 +494,8 @@ footer{color:#7a5a35}footer a{color:#a52a21}
   </div>
   <div id="playLabel">▶ GAANA CHALAO</div>
   <div class="bgRow"><button class="bgBtn" id="bgBtn">🪟 Background • Chhoti Screen</button><span class="bgHint" id="bgHint">Ye dabao, phir Home dabao — gaana chhoti screen me chalega 🎶</span></div>
-  <div class="vol">🔊 <input type="range" id="vol" min="0" max="100" value="80"></div>
+  </section>
+  <div class="vol tintPill"><span>Volume</span><input type="range" id="vol" min="0" max="100" value="80" aria-label="Volume"><b id="volPct">80%</b></div>
 
   <div class="pills pageSec p1" id="cats"></div>
 
@@ -1534,6 +1649,32 @@ try{
   });
  }
 }catch(e){}
+</script>
+
+<script>
+/* Progress bar + volume % (photo wala player look) */
+(function(){
+ const fmt=t=>{t=Math.max(0,Math.floor(t||0));return Math.floor(t/60)+":"+String(t%60).padStart(2,"0");};
+ setInterval(()=>{
+  try{
+   if(!ready||!player||document.hidden)return;
+   const d=player.getDuration()||0,t=player.getCurrentTime()||0;
+   document.getElementById("progressFill").style.width=(d>0?Math.min(100,t/d*100):0)+"%";
+   document.getElementById("timeNow").textContent=fmt(t);
+   document.getElementById("timeLeft").textContent="-"+fmt(d-t);
+  }catch(e){}
+ },500);
+ document.getElementById("progressTrack").addEventListener("click",e=>{
+  try{
+   if(!ready||!player)return;
+   if(typeof roomCode!=="undefined"&&roomCode&&!isHost)return;
+   const r=e.currentTarget.getBoundingClientRect(),d=player.getDuration()||0;
+   if(d>0)player.seekTo(d*Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),true);
+  }catch(err){}
+ });
+ const vol=document.getElementById("vol"),pct=document.getElementById("volPct");
+ vol.addEventListener("input",()=>pct.textContent=vol.value+"%");
+})();
 </script>
 </body>
 </html>
