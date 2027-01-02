@@ -295,6 +295,10 @@ body.playing #playBtn{animation:none}
 footer{color:#7a5a35}footer a{color:#a52a21}
 .msg b{color:#a52a21}
 #roomCode{color:#a52a21}#roomName{color:#6d1f18}
+.bgRow{margin:10px auto 2px;text-align:center}
+.bgBtn{background:#fffaf0;border:1.5px solid #b8862b;color:#6d1f18;border-radius:999px;padding:8px 18px;font-family:inherit;font-size:14px;font-weight:bold;cursor:pointer;box-shadow:0 4px 12px rgba(90,55,10,.18)}
+.bgBtn:active{background:#a52a21;color:#fff8e7}
+.bgHint{display:block;margin-top:5px;color:#7a5a35;font-size:12.5px;font-style:italic}
 @media (max-width:700px){
  h1{font-size:44px}.stage{width:min(66vw,280px)}
  body.mp4 .stage{width:min(90vw,400px)}
@@ -345,6 +349,7 @@ footer{color:#7a5a35}footer a{color:#a52a21}
     <button class="btn small" id="loopBtn" title="Loop">🔁</button>
   </div>
   <div id="playLabel">▶ GAANA CHALAO</div>
+  <div class="bgRow"><button class="bgBtn" id="bgBtn">🪟 Background • Chhoti Screen</button><span class="bgHint" id="bgHint">Ye dabao, phir Home dabao — gaana chhoti screen me chalega 🎶</span></div>
   <div class="vol">🔊 <input type="range" id="vol" min="0" max="100" value="80"></div>
 
   <div class="pills pageSec p1" id="cats"></div>
@@ -609,6 +614,31 @@ $("playBtn").onclick=()=>{if(!ready)return;
   else{wantPlay=true;
     if(roomCode&&isHost&&started){hostResume(player.getCurrentTime()||0);resumeSame();}
     else if(!started){loadShuffled();}else resumeSame();}};
+
+/* Background/PiP: chhota button, salon look ke saath. Video bada karke fullscreen,
+   phir Home dabane par Chrome chhoti screen (PiP) me gaana chalata rahega. */
+let _bgPrevMp4=false;
+$("bgBtn").onclick=async()=>{
+  if(!ready)return;
+  wantPlay=true;keepAlive(true);wakeLock(true);
+  if(!playing){$("playBtn").click();await new Promise(r=>setTimeout(r,700));}
+  _bgPrevMp4=document.body.classList.contains("mp4");
+  document.body.classList.add("mp4");
+  $("bgHint").textContent="Ab Home dabao — gaana chhoti screen me chalega 🎶";
+  try{
+    const f=player.getIframe();
+    f.setAttribute("allow","autoplay; encrypted-media; picture-in-picture; fullscreen");
+    if(f.requestPictureInPicture){await f.requestPictureInPicture();return;}
+    if(f.requestFullscreen)await f.requestFullscreen({navigationUI:"hide"});
+    else if(f.webkitRequestFullscreen)f.webkitRequestFullscreen();
+  }catch(e){
+    try{const st=$("stage");if(st.requestFullscreen)await st.requestFullscreen();}catch(e2){}
+  }
+};
+document.addEventListener("fullscreenchange",()=>{
+  if(!document.fullscreenElement&&!document.hidden&&!_bgPrevMp4)
+    document.body.classList.remove("mp4");
+});
 $("nextBtn").onclick=()=>{if(!ready)return;if(roomCode&&!isHost){$("now").textContent="🎧 Room me sirf host gaana badlega";return;}started=true;wantPlay=true;
   if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();};
 $("prevBtn").onclick=()=>{if(!ready)return;if(roomCode&&!isHost){$("now").textContent="🎧 Room me sirf host gaana badlega";return;}started=true;wantPlay=true;
