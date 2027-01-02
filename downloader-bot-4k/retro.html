@@ -283,7 +283,6 @@ body.mp4 .center iframe{pointer-events:auto}
   <div class="modeRow">
     <button class="modeBtn on" id="mp3Btn">🎧 MP3<br><small>Sirf Gaana</small></button>
     <button class="modeBtn" id="mp4Btn">📺 MP4<br><small>Video Dekho</small></button>
-    <button class="modeBtn" id="pipBtn">🪟 Background<br><small>Chhoti Screen</small></button>
   </div>
   <div class="controls">
     <button class="btn small" id="shuffleBtn" title="Shuffle">🔀</button>
@@ -675,18 +674,6 @@ function setMode(mp4){
   localStorage.setItem("retroMode",mp4?"mp4":"mp3");
   savePos();pageSwitchAt=Date.now();resumeSoon();
 }
-$("pipBtn").onclick=async()=>{
-  setMode(true);
-  if(!started||!playing){$("playBtn").click();}
-  $("now").textContent="🪟 Video bada ho raha hai… ab Home dabao, gaana chhoti screen me chalta rahega 🎶";
-  try{
-    const f=player&&player.getIframe();
-    if(f&&f.requestFullscreen){await f.requestFullscreen();}
-    else if(f&&f.webkitRequestFullscreen){f.webkitRequestFullscreen();}
-  }catch(e){
-    $("now").textContent="🪟 Video par tap karke fullscreen karo, phir Home dabao — gaana chhoti screen me chalega 🎶";
-  }
-};
 $("mp3Btn").onclick=()=>setMode(false);
 $("mp4Btn").onclick=()=>setMode(true);
 setMode(localStorage.getItem("retroMode")==="mp4");
