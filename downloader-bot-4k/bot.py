@@ -1,11 +1,8 @@
 import os
 import re
 import json
-import base64
 import time
-import asyncio
 import logging
-import tempfile
 import threading
 import secrets
 import string
@@ -13,11 +10,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import urllib.parse
 import urllib.request
-from dotenv import load_dotenv
-from telethon import TelegramClient, events, Button
-import yt_dlp
-
-load_dotenv()
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -31,11 +23,6 @@ if CONFIG_PATH.exists():
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         config = json.load(f)
 
-# Private bot: sirf Roy ko reply, baki sab bina jawab ignore
-OWNER_ID = 7756901807
-
-API_ID = config.get("api_id") or os.getenv("API_ID")
-API_HASH = config.get("api_hash") or os.getenv("API_HASH")
 BOT_TOKEN = config.get("bot_token") or os.getenv("BOT_TOKEN")
 
 # --- Health + DJ Boy server (free hosting ke liye) ---
@@ -60,8 +47,10 @@ def _room_public(room: dict) -> dict:
     pos=room.get("pos",0)
     if room.get("playing") and room.get("started_at"):
         pos=pos+(now-room["started_at"])
-    return {"code":room["code"],"name":room.get("name") or "DJ Boy Room","host":room["host"],"members":len(members),
-      "names":[v.get("name","Guest") for v in members.values()][:20],
+    extra=0
+    names=[v.get("name","Guest") for v in members.values()][:20]
+    return {"code":room["code"],"name":room.get("name") or "DJ Boy Room","host":room["host"],"members":len(members)+extra,
+      "names":names,
       "video_id":room.get("video_id",""),"title":room.get("title",""),
       "playing":bool(room.get("playing")),"pos":round(pos,1),
       "queue":room.get("queue",[]),"ai":bool(room.get("ai",True)),
@@ -71,7 +60,7 @@ def _room_get(code: str):
     code=re.sub(r"[^A-Z0-9]","",(code or "").upper())[:8]
     room=_RETRO_ROOMS.get(code)
     if room and time.time()-room.get("updated",0)>6*3600:
-        _RETRO_ROOMS.pop(code,None); return None
+        _RETRO_ROOMS.pop(code,None); room=None
     return room
 
 
@@ -97,6 +86,10 @@ def _retro_live_count(viewer_id: str = "") -> int:
         if len(_RETRO_VIEWERS) > 5000:
             _RETRO_VIEWERS.clear()
         return max(1, len(_RETRO_VIEWERS))
+
+
+def _live_for_room(code: str = "", viewer_id: str = "") -> int:
+    return _retro_live_count(viewer_id)
 
 
 def _youtube_search(query: str, limit: int = 8) -> list[dict]:
@@ -134,16 +127,6 @@ def _youtube_search(query: str, limit: int = 8) -> list[dict]:
                 break
     except Exception as e:
         logger.warning("retro search page fail: %s", e)
-    if not results:
-        try:
-            opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True}
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
-            for e in (info or {}).get("entries", []) or []:
-                if e and e.get("id"):
-                    results.append({"id": e["id"], "title": (e.get("title") or "Song")[:120]})
-        except Exception as e:
-            logger.warning("retro ytsearch fail: %s", e)
     if results:
         with _RETRO_LOCK:
             if len(_RETRO_SEARCH_CACHE) > 200:
@@ -217,7 +200,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
         if path == "/api/retro/live":
-            return self._json({"live": _retro_live_count((qs.get("id") or [""])[0])})
+            return self._json({"live": _live_for_room((qs.get("room") or [""])[0], (qs.get("id") or [""])[0])})
         if path == "/api/retro/chat":
             try:
                 since = int((qs.get("since") or ["0"])[0])
@@ -230,7 +213,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                     if not room:
                         return self._json({"ok": False, "error": "Room nahi mila"}, 404)
                     msgs = [m for m in room.get("chat", []) if m["id"] > since][-50:]
-                    return self._json({"messages": msgs, "live": _retro_live_count(),
+                    return self._json({"messages": msgs, "live": _live_for_room(room["code"]),
                                        "room": room["code"], "room_name": room.get("name") or "DJ Boy Room"})
                 msgs = [m for m in _RETRO_CHAT if m["id"] > since][-50:]
             return self._json({"messages": msgs, "live": _retro_live_count()})
@@ -240,7 +223,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                 if not room: return self._json({"ok":False,"error":"Room nahi mila"},404)
                 vid=(qs.get("id") or [""])[0][:64]
                 if vid: room["members"][vid]={"t":time.time(),"name":re.sub(r"[<>]","",(qs.get("name") or ["Guest"])[0])[:24] or "Guest"}
-                return self._json({"ok":True,"room":_room_public(room),"live":_retro_live_count(vid)})
+                return self._json({"ok":True,"room":_room_public(room),"live":_live_for_room(room["code"],vid)})
         if path == "/api/retro/search":
             q = (qs.get("q") or [""])[0]
             return self._json({"query": q, "results": _youtube_search(q)})
@@ -345,44 +328,102 @@ class HealthHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+# --- Telegram backup + restore (bot sirf backup ke liye, reply kabhi nahi) ---
+# Downloader band hai: koi polling nahi, isliye @rishu77bot kisi ko jawab
+# nahi dega. Sirf BOT_TOKEN se private storage channel me snapshot jata hai
+# aur restart par pinned snapshot se chat/room wapas aa jata hai, taaki
+# chat text delete na ho. Admin/OTP bot isme use/public nahi hota.
+
+def _tg_api(method: str, params: dict, timeout=20):
+    body = json.dumps(params).encode()
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", data=body, method="POST",
+        headers={"Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+
+
+def _retro_restore():
+    """Restart par pinned backup se chat/rooms wapas lao (sirf khaali state par)."""
+    global _RETRO_CHAT_SEQ
+    chat_id = os.getenv("RETRO_BACKUP_CHAT_ID", "").strip()
+    if not chat_id or not BOT_TOKEN:
+        return
+    try:
+        chat = _tg_api("getChat", {"chat_id": chat_id}).get("result") or {}
+        doc = (chat.get("pinned_message") or {}).get("document") or {}
+        if not doc.get("file_id"):
+            logger.info("retro restore: pinned backup nahi mila")
+            return
+        info = _tg_api("getFile", {"file_id": doc["file_id"]}).get("result") or {}
+        path = info.get("file_path")
+        if not path:
+            return
+        raw = urllib.request.urlopen(
+            f"https://api.telegram.org/file/bot{BOT_TOKEN}/{path}", timeout=30).read()
+        snap = json.loads(raw.decode("utf-8"))
+        msgs = [m for m in snap.get("chat", []) if isinstance(m, dict) and m.get("text")][-100:]
+        rooms = snap.get("rooms") or {}
+        with _RETRO_LOCK:
+            if _RETRO_CHAT or _RETRO_ROOMS:
+                return  # live data hai, purana backup overwrite nahi karega
+            _RETRO_CHAT.extend(msgs)
+            _RETRO_CHAT_SEQ = max([int(m.get("id") or 0) for m in msgs], default=0)
+            for code, r in list(rooms.items())[:200]:
+                if not isinstance(r, dict):
+                    continue
+                r = dict(r)
+                r["code"] = code
+                r["members"] = {}
+                r["host"] = ""
+                r["playing"] = False
+                r["started_at"] = 0
+                r.setdefault("chat", [])
+                r.setdefault("chat_seq", max([int(m.get("id") or 0) for m in r["chat"]], default=0))
+                r["updated"] = time.time()
+                _RETRO_ROOMS[code] = r
+        logger.info("retro restore ho gaya: %d chat, %d room", len(msgs), len(_RETRO_ROOMS))
+    except Exception as e:
+        logger.warning("retro restore fail: %s", e)
+
 
 def _retro_backup_loop():
-    """Data zyada ho jaye to Telegram storage channel me snapshot backup.
-    Sirf tab chalega jab DockHosting env me RETRO_BACKUP_CHAT_ID set ho aur
-    is bot ko us private channel me admin kiya gaya ho. Admin/OTP bot
-    (@panalrishubot) isme bilkul use/public nahi hota."""
     chat_id = os.getenv("RETRO_BACKUP_CHAT_ID", "").strip()
     if not chat_id or not BOT_TOKEN:
         return
     last = ""
+    time.sleep(45)
     while True:
-        time.sleep(600)
         try:
             with _RETRO_LOCK:
-                snap = {"t": int(time.time()), "chat": _RETRO_CHAT[-100:],
-                        "rooms": {c: {k: v for k, v in r.items() if k != "members"}
-                                  for c, r in _RETRO_ROOMS.items()}}
+                rooms = {c: {k: v for k, v in r.items() if k != "members"}
+                         for c, r in _RETRO_ROOMS.items()}
+                snap = {"t": int(time.time()), "chat": _RETRO_CHAT[-100:], "rooms": rooms}
+            # Khaali data achhe backup ko kabhi overwrite nahi karega
+            has_data = bool(snap["chat"]) or any(r.get("chat") for r in rooms.values())
             blob = json.dumps(snap, ensure_ascii=False)
-            if blob == last or len(blob) < 200:
-                continue
-            boundary = "----retro" + secrets.token_hex(8)
-            payload = (
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nDJ Boy data backup\r\n"
-                f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"retro-backup.json\"\r\n"
-                f"Content-Type: application/json\r\n\r\n{blob}\r\n--{boundary}--\r\n"
-            ).encode()
-            req = urllib.request.Request(
-                f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument", data=payload, method="POST",
-                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-            urllib.request.urlopen(req, timeout=30).read()
-            last = blob
-            logger.info("retro backup Telegram storage me gaya")
+            # t har baar badalta hai, isliye compare bina t ke karo
+            key = json.dumps({"chat": snap["chat"], "rooms": rooms}, ensure_ascii=False, sort_keys=True)
+            if has_data and key != last:
+                boundary = "----djboy" + secrets.token_hex(8)
+                payload = (
+                    f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n"
+                    f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nDJ Boy data backup\r\n"
+                    f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"djboy-backup.json\"\r\n"
+                    f"Content-Type: application/json\r\n\r\n{blob}\r\n--{boundary}--\r\n"
+                ).encode()
+                req = urllib.request.Request(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendDocument", data=payload, method="POST",
+                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+                res = json.loads(urllib.request.urlopen(req, timeout=30).read())
+                msg_id = (res.get("result") or {}).get("message_id")
+                if msg_id:
+                    _tg_api("pinChatMessage", {"chat_id": chat_id, "message_id": msg_id,
+                                               "disable_notification": True})
+                last = key
+                logger.info("DJ Boy backup Telegram storage me gaya aur pin ho gaya")
         except Exception as e:
-            logger.warning("retro backup fail: %s", e)
-
-
-threading.Thread(target=_retro_backup_loop, daemon=True).start()
+            logger.warning("DJ Boy backup fail: %s", e)
+        time.sleep(60)
 
 
 def start_health_server():
@@ -390,328 +431,10 @@ def start_health_server():
     ThreadingHTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
 
-threading.Thread(target=start_health_server, daemon=True).start()
-
-if not API_ID or not API_HASH or not BOT_TOKEN:
-    # Crash mat karo: hosting par env dalne ke baad restart se bot chalega.
-    logger.warning(
-        "ENV MISSING: API_ID, API_HASH, BOT_TOKEN hosting ke Environment me dalo, phir restart karo."
-    )
-    threading.Event().wait()
-
-client = TelegramClient("bot_session", int(API_ID), API_HASH)
-
-# Store pending URLs by message ID so callback buttons know which URL to download
-PENDING_URLS: dict[tuple[int,int], str] = {}
-# Per-user cookies (sirf memory me, disk par nahi). Download ke baad delete.
-USER_COOKIES: dict[int, bytes] = {}
-MAX_COOKIES_BYTES = 1024 * 1024
-MAX_FILE_SIZE_MB = int(config.get("max_file_size_mb", 2000))  # Telegram MTProto bot limit is 2 GB
-
-
-def _valid_netscape_cookies(data: bytes) -> bool:
-    """Netscape cookies.txt format check. Content kabhi log nahi hota."""
-    try:
-        text = data.decode("utf-8")
-    except Exception:
-        return False
-    good = 0
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        # domain, flag, path, secure, expiry, name, value
-        if len(parts) != 7 or "." not in parts[0] or not parts[5]:
-            return False
-        if parts[1] not in ("TRUE", "FALSE") or parts[3] not in ("TRUE", "FALSE"):
-            return False
-        if not parts[4].isdigit():
-            return False
-        good += 1
-    return good > 0
-
-
-def _cookies_file(output_dir: str, user_cookies: bytes | None = None):
-    if user_cookies:
-        path = os.path.join(output_dir, "cookies.txt")
-        with open(path, "wb") as f:
-            f.write(user_cookies)
-        os.chmod(path, 0o600)
-        return path
-    raw = os.getenv("COOKIES_TXT") or ""
-    b64 = os.getenv("COOKIES_B64") or os.getenv("YT_COOKIES_BASE64") or ""
-    if b64 and not raw:
-        try:
-            raw = base64.b64decode(b64).decode("utf-8", "ignore")
-        except Exception:
-            raw = ""
-    if not raw.strip():
-        return None
-    path = os.path.join(output_dir, "cookies.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(raw)
-    return path
-
-
-def _base_opts(url, quality, output_dir, user_cookies=None):
-    is_audio = quality == "audio"
-    if is_audio:
-        fmt = "bestaudio[ext=m4a]/bestaudio/best"
-    else:
-        h = int(quality)
-        fmt = (f"bv*[height<={h}]+ba/b[height<={h}]/"
-               f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best")
-    opts = {
-        "format": fmt,
-        "outtmpl": os.path.join(output_dir, "%(title).80s.%(ext)s"),
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "retries": 5,
-        "fragment_retries": 5,
-        "socket_timeout": 30,
-        "geo_bypass": True,
-        "http_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"},
-        "js_runtimes": {"node": {}, "deno": {}},
-    }
-    # Browser impersonation (curl-cffi): bina cookies android_vr client
-    # ke formats milne ke chance badh jate hain
-    try:
-        from yt_dlp.networking.impersonate import ImpersonateTarget
-        opts["impersonate"] = ImpersonateTarget("chrome")
-    except Exception:
-        pass
-    if is_audio:
-        opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]
-    else:
-        opts["merge_output_format"] = "mp4"
-    ck = _cookies_file(output_dir, user_cookies)
-    if ck:
-        opts["cookiefile"] = ck
-    ffmpeg_path = os.getenv("FFMPEG_PATH")
-    if ffmpeg_path:
-        opts["ffmpeg_location"] = ffmpeg_path
-    return opts
-
-
-def download_media_sync(url: str, quality: str, output_dir: str, user_cookies: bytes | None = None) -> tuple[str, str, bool]:
-    """Retry alag YouTube player clients se; Instagram/generic fallback format se."""
-    is_audio = quality == "audio"
-    is_yt = bool(re.search(r"(youtube\.com|youtu\.be)", url, re.I))
-    # android_vr pehle: impersonation ke saath bina cookies formats mile (test 2027-01-01)
-    # phir mweb/tv/web_safari: in par PO-token flow trigger hota hai (bgutil docs)
-    clients = ["android_vr", "mweb", "tv", "web_safari", "web_creator", "tv_embedded", "web"] if is_yt else [None]
-    po = os.getenv("YT_PO_TOKEN") or ""
-    last_err = None
-    for i, client_name in enumerate(clients):
-        attempt_dir = os.path.join(output_dir, f"try{i}")
-        os.makedirs(attempt_dir, exist_ok=True)
-        opts = _base_opts(url, quality, attempt_dir, user_cookies)
-        if client_name:
-            yt_args = {"player_client": [client_name]}
-            if po:
-                yt_args["po_token"] = [po]
-            opts["extractor_args"] = {"youtube": yt_args}
-            # bgutil PO-token script (Docker me /opt/bgutil/server) — bina cookies try
-            bgutil_home = os.getenv("BGUTIL_SERVER_HOME", "/opt/bgutil/server")
-            if os.path.isdir(bgutil_home):
-                opts["extractor_args"]["youtubepot-bgutilscript"] = {
-                    "server_home": [bgutil_home]
-                }
-        if i == len(clients) - 1 and not is_audio:
-            opts["format"] = "best/bv*+ba"  # last fallback: jo mile wahi
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                if info.get("_type") == "playlist" and info.get("entries"):
-                    info = next(e for e in info["entries"] if e)
-                filename = ydl.prepare_filename(info)
-                base, _ = os.path.splitext(filename)
-                for cand in ([f"{base}.mp3"] if is_audio else [f"{base}.mp4", f"{base}.mkv", f"{base}.webm"]):
-                    if os.path.exists(cand):
-                        filename = cand
-                        break
-                if not os.path.exists(filename):
-                    files = [os.path.join(attempt_dir, f) for f in os.listdir(attempt_dir) if f != "cookies.txt"]
-                    if not files:
-                        raise RuntimeError("downloaded file not found")
-                    filename = max(files, key=os.path.getsize)
-                return filename, info.get("title", "Media"), is_audio
-        except Exception as e:
-            last_err = e
-            logger.warning("Attempt %s (%s) fail: %s", i + 1, client_name, e)
-            continue
-    raise last_err or RuntimeError("download failed")
-
-
-def friendly_error(e: Exception) -> str:
-    m = str(e).lower()
-    if "sign in to confirm" in m or "not a bot" in m:
-        return "❌ YouTube ne server ko bot samajh kar roka hai. Apni cookies.txt file yahan bhejo, phir link bhej kar download karo. Cookies download ke baad delete ho jayegi."
-    if "no video formats" in m:
-        return "❌ Is link me video nahi mila. Ye photo/carousel post ho sakta hai, ya login chahiye. Public reel/video ka link bhejo."
-    if "private" in m or "login" in m:
-        return "❌ Ye private/login wala content hai, public link bhejo."
-    if "unavailable" in m or "removed" in m:
-        return "❌ Video available nahi hai (delete/region block ho sakta hai)."
-    return "❌ Download nahi ho paya. Link public aur sahi hai check karke phir try karo, ya dusri quality chuno."
-
-
-def quality_buttons():
-    return [
-        [Button.inline("🎬 4K / Best (2160p)", data=b"q:2160"),
-         Button.inline("📺 1080p (Full HD)", data=b"q:1080")],
-        [Button.inline("📱 720p (HD)", data=b"q:720"),
-         Button.inline("🎵 Audio (MP3)", data=b"q:audio")],
-    ]
-
-
-@client.on(events.NewMessage(pattern=r"^/start$"))
-async def start_handler(event: events.NewMessage.Event) -> None:
-    if event.sender_id != OWNER_ID:
-        return
-    await event.respond(
-        "नमस्ते! मुझे **YouTube, Instagram** या किसी भी सपोर्टेड प्लेटफॉर्म का लिंक भेजें।\n\n"
-        "आप **4K (2160p), 1080p, 720p** या **MP3 ऑडियो** में **2 GB तक** की फाइल डाउनलोड कर सकते हैं।\n\n"
-        "अगर YouTube login मांगे तो अपनी **cookies.txt** फाइल यहाँ भेजें, फिर लिंक भेजें। "
-        "Cookies सिर्फ आपके download में लगेगी और download के बाद delete हो जाएगी।"
-    )
-
-
-@client.on(events.NewMessage(pattern=r"^/cookies$"))
-async def cookies_help(event: events.NewMessage.Event) -> None:
-    if event.sender_id != OWNER_ID:
-        return
-    await event.respond(
-        "अपनी **cookies.txt** (Netscape format) फाइल यहाँ document के रूप में भेजें, फिर वीडियो लिंक भेजकर quality चुनें।\n"
-        "Cookies सिर्फ आपके download में इस्तेमाल होगी, किसी और को नहीं दी जाएगी, और download के बाद delete हो जाएगी।\n"
-        "⚠️ Cookies password जैसी होती है — अपनी cookies किसी और को कभी न भेजें।"
-    )
-
-
-@client.on(events.NewMessage(func=lambda e: bool(e.document)))
-async def cookies_document(event: events.NewMessage.Event) -> None:
-    if event.sender_id != OWNER_ID:
-        return
-    name = ""
-    for attr in event.document.attributes:
-        name = getattr(attr, "file_name", "") or name
-    if not name.lower().endswith(".txt"):
-        await event.respond("❌ सिर्फ **cookies.txt** फाइल भेजें।")
-        return
-    if event.document.size > MAX_COOKIES_BYTES:
-        await event.respond("❌ फाइल बहुत बड़ी है, सही cookies.txt भेजें।")
-        return
-    data = await event.download_media(file=bytes)
-    if not data or not _valid_netscape_cookies(data):
-        await event.respond("❌ ये सही Netscape cookies.txt नहीं है। Cookie Editor से Export → Netscape करके भेजें।")
-        return
-    USER_COOKIES[event.sender_id] = data
-    await event.respond(
-        "✅ Cookies मिल गईं। अब वीडियो लिंक भेजें और quality चुनें।\n"
-        "Download के बाद आपकी cookies delete कर दी जाएंगी।"
-    )
-
-
-@client.on(events.NewMessage)
-async def url_handler(event: events.NewMessage.Event) -> None:
-    if event.sender_id != OWNER_ID:
-        return
-    if event.document:
-        return
-    if not event.raw_text or event.raw_text.startswith("/"):
-        return
-    m = re.search(r"https?://\S+", event.raw_text)
-    if not m:
-        await event.respond("कृपया एक सही वीडियो लिंक (URL) भेजें।")
-        return
-    url = m.group(0).rstrip(").,]")
-    # Link milte hi turant quality buttons (metadata check ka wait nahi)
-    msg = await event.respond("✅ Link mil gaya! Quality chunein:", buttons=quality_buttons())
-    if len(PENDING_URLS) > 500:
-        PENDING_URLS.clear()
-    PENDING_URLS[(event.chat_id, msg.id)] = url
-
-
-@client.on(events.CallbackQuery(pattern=rb"^q:(.+)$"))
-async def quality_callback(event: events.CallbackQuery.Event) -> None:
-    if event.sender_id != OWNER_ID:
-        return
-    quality = event.pattern_match.group(1).decode("utf-8")
-    msg_id = event.message_id
-    url = PENDING_URLS.get((event.chat_id, msg_id))
-
-    if not url:
-        await event.answer("यह लिंक एक्सपायर हो गया है, कृपया दोबारा भेजें।", alert=True)
-        return
-
-    await event.answer()
-    label = "MP3 Audio" if quality == "audio" else f"{quality}p"
-    await event.edit(f"⏳ **{label}** में डाउनलोड हो रहा है, कृपया प्रतीक्षा करें...")
-
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        try:
-            user_cookies = USER_COOKIES.get(event.sender_id)
-            try:
-                file_path, title, is_audio = await asyncio.to_thread(
-                    download_media_sync, url, quality, tmp_dir, user_cookies
-                )
-            finally:
-                # Download ke baad user ki cookies memory se delete
-                USER_COOKIES.pop(event.sender_id, None)
-
-            if not os.path.exists(file_path):
-                await event.edit("❌ फाइल डाउनलोड नहीं हो सकी।")
-                return
-
-            file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
-            if file_size_mb > MAX_FILE_SIZE_MB:
-                await event.edit(
-                    f"❌ फाइल का साइज {file_size_mb:.1f} MB है, जो Telegram की 2 GB (2000 MB) लिमिट से बड़ा है।"
-                )
-                return
-
-            await event.edit(f"⬆️ अपलोड हो रहा है ({file_size_mb:.1f} MB)...")
-
-            last_update = 0.0
-
-            async def progress_callback(current: int, total: int) -> None:
-                nonlocal last_update
-                now = time.monotonic()
-                if now - last_update >= 5 and total > 0:
-                    last_update = now
-                    pct = (current / total) * 100
-                    try:
-                        await event.edit(
-                            f"⬆️ अपलोड हो रहा है: **{pct:.0f}%** ({file_size_mb:.1f} MB)"
-                        )
-                    except Exception:
-                        pass
-
-            await client.send_file(
-                event.chat_id,
-                file=file_path,
-                caption=title[:1024],
-                supports_streaming=not is_audio,
-                progress_callback=progress_callback,
-            )
-
-            PENDING_URLS.pop((event.chat_id, msg_id), None)
-            await event.delete()
-
-        except Exception as e:
-            logger.error("Error processing %s: %s", url, e)
-            await event.edit(friendly_error(e) + "\n\nPhir try karne ke liye quality chunein:", buttons=quality_buttons())
-
-
-def main() -> None:
-    global BOT_READY
-    logger.info("Starting Telethon 4K Video Bot...")
-    client.start(bot_token=BOT_TOKEN)
-    BOT_READY = True
-    client.run_until_disconnected()
-
-
 if __name__ == "__main__":
-    main()
+    # Pehle restore, phir website: restart par chat text delete nahi hoga
+    _retro_restore()
+    BOT_READY = bool(BOT_TOKEN)
+    threading.Thread(target=_retro_backup_loop, daemon=True).start()
+    logger.info("DJ Boy website chal rahi hai (downloader band, bot sirf backup)")
+    start_health_server()
