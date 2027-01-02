@@ -369,7 +369,7 @@ const CATS=[
  {name:"🌾 Punjabi",sub:"Pindan Di Beat",list:"PLLmSHIEp0NOlK-EwTsuBcxQQrvIEyeiak"},
  {name:"🌙 Lo-fi",sub:"Chill & Chop",list:"PLOzDu-MXXLlgKMA3S2FXY_XVyDrukc0si"}
 ];
-let player,ready=false,playing=false,cur=0,shuffle=false,loop=false,started=false;
+let player,ready=false,playing=false,cur=0,shuffle=true,loop=false,started=false;
 let queue=[],queuePos=-1,userPick=false,playlistMode=false,backNav=false;const backStack=[];let curTrack=null;
 /* Anti-repeat: baje hue gaane yaad rakho, wahi phir aaye to auto-skip */
 const playedIds=[];let lastVideoId="";
@@ -384,13 +384,15 @@ CATS.forEach((c,i)=>{
   const b=document.createElement("button");b.className="pill"+(i===0?" on":"");b.textContent=c.name;
   b.onclick=()=>selectCat(i,true);$("cats").appendChild(b);
 });
+function randomIndex(){try{const pl=player&&player.getPlaylist();if(pl&&pl.length>1)return Math.floor(Math.random()*Math.min(pl.length,60));}catch(e){}return Math.floor(Math.random()*40);}
+function loadShuffled(){playlistMode=true;queue=[];queuePos=-1;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:shuffle?randomIndex():0});started=true;setTimeout(()=>{try{player.setShuffle(shuffle);}catch(e){}},700);}
 function selectCat(i,autoplay){
   cur=i;
   document.querySelectorAll(".pill").forEach((el,j)=>el.classList.toggle("on",j===i));
   $("catLabel").textContent=CATS[i].sub;
   if(ready){
-    if(autoplay){playlistMode=true;queue=[];queuePos=-1;player.loadPlaylist({list:CATS[i].list,listType:"playlist",index:0});started=true;}
-    else player.cuePlaylist({list:CATS[i].list,listType:"playlist",index:0});
+    if(autoplay){loadShuffled();}
+    else player.cuePlaylist({list:CATS[i].list,listType:"playlist",index:randomIndex()});
     if(shuffle)setTimeout(()=>player.setShuffle(true),600);
   }
 }
@@ -399,7 +401,7 @@ function onYouTubeIframeAPIReady(){
   player=new YT.Player("player",{width:"100%",height:"100%",
     playerVars:{listType:"playlist",list:CATS[0].list,rel:0,playsinline:1},
     events:{
-      onReady:()=>{ready=true;player.setVolume(80);},
+      onReady:()=>{ready=true;player.setVolume(80);try{player.cuePlaylist({list:CATS[cur].list,listType:"playlist",index:randomIndex()});player.setShuffle(true);}catch(e){}},
       onStateChange:e=>{
         playing=e.data===YT.PlayerState.PLAYING;
         $("playBtn").textContent=playing?"⏸":"▶";$("playLabel").textContent=playing?"⏸ GAANA ROKO":"▶ GAANA CHALAO";
@@ -432,18 +434,16 @@ function onYouTubeIframeAPIReady(){
             doAI();
           }
           else if(!playlistMode){ /* single gaana khatam — category playlist se non-stop chalao, rukega nahi */
-            playlistMode=true;queue=[];queuePos=-1;
-            player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});
-            if(shuffle)setTimeout(()=>player.setShuffle(true),600);
+            loadShuffled();
           }
         }
       },
-      onError:()=>setTimeout(()=>{if(!player)return;if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else if(playlistMode)player.nextVideo();else{playlistMode=true;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});}},800)
+      onError:()=>setTimeout(()=>{if(!player)return;if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else if(playlistMode)player.nextVideo();else{loadShuffled();}},800)
     }});
 }
 $("playBtn").onclick=()=>{if(!ready)return;
   if(playing)player.pauseVideo();
-  else{if(!started){playlistMode=true;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:0});started=true;}else player.playVideo();}};
+  else{if(!started){loadShuffled();}else player.playVideo();}};
 $("nextBtn").onclick=()=>{if(!ready)return;started=true;
   if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();};
 $("prevBtn").onclick=()=>{if(!ready)return;started=true;
@@ -454,6 +454,7 @@ $("prevBtn").onclick=()=>{if(!ready)return;started=true;
   if(queue.length&&queuePos>0){playQueue(queuePos-1);return;}
   userPick=true;backNav=true;player.previousVideo();
   setTimeout(()=>{try{if(!playing)player.playVideo();}catch(e){}},900);};
+$("shuffleBtn").classList.add("on");
 $("shuffleBtn").onclick=e=>{shuffle=!shuffle;e.currentTarget.classList.toggle("on",shuffle);if(ready)player.setShuffle(shuffle);};
 $("loopBtn").onclick=e=>{loop=!loop;e.currentTarget.classList.toggle("on",loop);if(ready)player.setLoop(loop);};
 $("vol").oninput=e=>{if(ready)player.setVolume(+e.target.value);};
