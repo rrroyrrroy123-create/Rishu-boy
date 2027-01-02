@@ -178,7 +178,9 @@ footer{color:rgba(255,255,255,.75)}footer a{color:#ffe9a8}
 body[data-page="1"] .p2,body[data-page="1"] .p3,
 body[data-page="2"] .p1,body[data-page="2"] .p3,
 body[data-page="3"] .p1,body[data-page="3"] .p2{display:none!important}
-body:not([data-page="1"]) .stage{width:min(44vw,180px);margin-top:16px}
+body:not([data-page="1"]) .stage{width:min(56vw,230px);margin-top:16px}
+body:not([data-page="1"]) .center{inset:16%}
+body.mp4:not([data-page="1"]) .center{inset:-4%}
 body:not([data-page="1"]) h1{font-size:34px}
 body:not([data-page="1"]) .glassIcon{width:56px;height:56px;border-radius:18px}
 body:not([data-page="1"]) .glassIcon svg{width:40px;height:40px}
@@ -229,7 +231,7 @@ body.mp4 .center iframe{pointer-events:auto}
  .tag{font-size:15px}.steps{font-size:15px;line-height:1.55;padding:12px}
  .stage{width:min(72vw,300px);margin-top:22px}
  body.mp4 .stage{width:min(88vw,380px)}
- body:not([data-page="1"]) .stage{width:min(40vw,160px)}
+ body:not([data-page="1"]) .stage{width:min(54vw,215px)}
  #now{font-size:18px;min-height:44px}
  .controls{gap:10px;flex-wrap:nowrap;max-width:100%}
  .btn{width:52px;height:52px}.small{width:44px;height:44px}#playBtn{width:88px;height:88px;font-size:34px}
@@ -370,6 +372,28 @@ const CATS=[
  {name:"🌙 Lo-fi",sub:"Chill & Chop",list:"PLOzDu-MXXLlgKMA3S2FXY_XVyDrukc0si"}
 ];
 let player,ready=false,playing=false,cur=0,shuffle=true,loop=false,started=false;
+/* Tab/page badalne par gaana wahi jagah se chalta rahe */
+let wantPlay=false,lastPos=0,lastPosVideo="",pageSwitchAt=0;
+function savePos(){try{if(!ready||!player)return;const t=player.getCurrentTime(),d=player.getVideoData();
+  if(t>0&&d&&d.video_id){lastPos=t;lastPosVideo=d.video_id;}}catch(e){}}
+function resumeSame(){
+  if(!wantPlay||!ready||!player||document.hidden)return;
+  try{
+    if(player.getPlayerState()===YT.PlayerState.PLAYING)return;
+    const d=player.getVideoData(),t=player.getCurrentTime()||0;
+    /* gaana restart ho gaya ho to purani jagah par le jao, phir chalao */
+    if(lastPosVideo&&d&&d.video_id===lastPosVideo&&lastPos>3&&Math.abs(t-lastPos)>3)player.seekTo(lastPos,true);
+    player.playVideo();
+  }catch(e){}
+}
+function resumeSoon(){[350,900,1800].forEach(ms=>setTimeout(resumeSame,ms));}
+setInterval(()=>{if(playing)savePos();},1000);
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden){savePos();}
+  else{resumeSoon();if(typeof pollRoom==="function"&&typeof roomCode!=="undefined"&&roomCode)pollRoom();}
+});
+addEventListener("pagehide",savePos);
+addEventListener("focus",resumeSoon);
 let queue=[],queuePos=-1,userPick=false,playlistMode=false,backNav=false;const backStack=[];let curTrack=null;
 /* Anti-repeat: baje hue gaane yaad rakho, wahi phir aaye to auto-skip */
 const playedIds=[];let lastVideoId="";
@@ -385,7 +409,7 @@ CATS.forEach((c,i)=>{
   b.onclick=()=>selectCat(i,true);$("cats").appendChild(b);
 });
 function randomIndex(){try{const pl=player&&player.getPlaylist();if(pl&&pl.length>1)return Math.floor(Math.random()*Math.min(pl.length,60));}catch(e){}return Math.floor(Math.random()*40);}
-function loadShuffled(){playlistMode=true;queue=[];queuePos=-1;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:shuffle?randomIndex():0});started=true;setTimeout(()=>{try{player.setShuffle(shuffle);}catch(e){}},700);}
+function loadShuffled(){wantPlay=true;playlistMode=true;queue=[];queuePos=-1;player.loadPlaylist({list:CATS[cur].list,listType:"playlist",index:shuffle?randomIndex():0});started=true;setTimeout(()=>{try{player.setShuffle(shuffle);}catch(e){}},700);}
 function selectCat(i,autoplay){
   cur=i;
   document.querySelectorAll(".pill").forEach((el,j)=>el.classList.toggle("on",j===i));
@@ -404,6 +428,26 @@ function onYouTubeIframeAPIReady(){
       onReady:()=>{ready=true;player.setVolume(80);try{player.cuePlaylist({list:CATS[cur].list,listType:"playlist",index:randomIndex()});player.setShuffle(true);}catch(e){}},
       onStateChange:e=>{
         playing=e.data===YT.PlayerState.PLAYING;
+        if(playing){wantPlay=true;savePos();
+          try{if("mediaSession" in navigator){navigator.mediaSession.playbackState="playing";
+            const md=player.getVideoData();
+            navigator.mediaSession.metadata=new MediaMetadata({title:(md&&md.title)||"DJ Boy",artist:"DJ Boy",album:"DJ Boy"});
+            navigator.mediaSession.setActionHandler("play",()=>{wantPlay=true;player.playVideo();});
+            navigator.mediaSession.setActionHandler("pause",()=>{wantPlay=false;player.pauseVideo();});
+            navigator.mediaSession.setActionHandler("nexttrack",()=>$("nextBtn").click());
+            navigator.mediaSession.setActionHandler("previoustrack",()=>$("prevBtn").click());}}catch(err){}
+        }
+        if(e.data===YT.PlayerState.PAUSED){
+          savePos();
+          try{if("mediaSession" in navigator)navigator.mediaSession.playbackState="paused";}catch(err){}
+          if(wantPlay&&(document.hidden||Date.now()-pageSwitchAt<2500)){
+            /* tab/page badalne se system pause — user ne nahi roka, wahi jagah se chalao */
+            resumeSoon();
+          }else if(wantPlay&&!applyingRoom){
+            /* screen par hote hue pause = user ne khud roka (MP4 controls) */
+            wantPlay=false;
+          }
+        }
         $("playBtn").textContent=playing?"⏸":"▶";$("playLabel").textContent=playing?"⏸ GAANA ROKO":"▶ GAANA CHALAO";
         document.body.classList.toggle("playing",playing);
         if(playing){started=true;const d=player.getVideoData();
@@ -422,7 +466,7 @@ function onYouTubeIframeAPIReady(){
           const dd=player.getVideoData();
           if(dd&&dd.video_id&&dd.video_id!==roomVideoId)hostSync(dd.video_id,dd.title);
         }
-        if(e.data===YT.PlayerState.PAUSED&&roomCode&&isHost&&!applyingRoom){
+        if(e.data===YT.PlayerState.PAUSED&&roomCode&&isHost&&!applyingRoom&&!wantPlay&&!document.hidden){
           roomApi("pause",{pos:player.getCurrentTime()}).catch(()=>{});
         }
         if(e.data===YT.PlayerState.ENDED){
@@ -442,11 +486,11 @@ function onYouTubeIframeAPIReady(){
     }});
 }
 $("playBtn").onclick=()=>{if(!ready)return;
-  if(playing)player.pauseVideo();
-  else{if(!started){loadShuffled();}else player.playVideo();}};
-$("nextBtn").onclick=()=>{if(!ready)return;started=true;
+  if(playing){wantPlay=false;savePos();player.pauseVideo();}
+  else{wantPlay=true;if(!started){loadShuffled();}else resumeSame();}};
+$("nextBtn").onclick=()=>{if(!ready)return;started=true;wantPlay=true;
   if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();};
-$("prevBtn").onclick=()=>{if(!ready)return;started=true;
+$("prevBtn").onclick=()=>{if(!ready)return;started=true;wantPlay=true;
   try{if(player.getCurrentTime()>4){player.seekTo(0);player.playVideo();return;}}catch(e){}
   const prev=backStack.pop();
   if(prev){backNav=true;userPick=true;playlistMode=false;
@@ -469,7 +513,7 @@ heartbeat();setInterval(()=>{if(!document.hidden)heartbeat();},20000);
 
 function playQueue(i){
   if(!ready||!queue[i])return;
-  queuePos=i;started=true;userPick=true;playlistMode=false;
+  queuePos=i;started=true;wantPlay=true;userPick=true;playlistMode=false;
   document.querySelectorAll("#results li,#topResults li").forEach(el=>el.classList.toggle("on",Number(el.dataset.i)===i));
   $("catLabel").textContent="Tumhari Choice";
   $("now").textContent=queue[i].title;
@@ -579,6 +623,7 @@ function setMode(mp4){
   $("mp3Btn").classList.toggle("on",!mp4);
   $("mp4Btn").classList.toggle("on",mp4);
   localStorage.setItem("retroMode",mp4?"mp4":"mp3");
+  savePos();pageSwitchAt=Date.now();resumeSoon();
 }
 $("mp3Btn").onclick=()=>setMode(false);
 $("mp4Btn").onclick=()=>setMode(true);
@@ -623,11 +668,12 @@ function applyRoom(room){
     playlistMode=false;queue=room.queue||[];queuePos=queue.findIndex(q=>q.id===room.video_id);
     $("catLabel").textContent="🏠 "+(room.name||("Room "+room.code));
     $("now").textContent=room.title||"Room ka gaana 🎶";
+    wantPlay=!!room.playing;
     if(room.playing)player.loadVideoById(room.video_id,Math.max(0,room.pos||0));
     else{player.cueVideoById(room.video_id,Math.max(0,room.pos||0));}
     setTimeout(()=>applyingRoom=false,1500);
-  }else if(room.video_id&&!room.playing&&playing){player.pauseVideo();}
-  else if(room.video_id&&room.playing&&!playing&&started){player.playVideo();}
+  }else if(room.video_id&&!room.playing&&playing){wantPlay=false;savePos();player.pauseVideo();}
+  else if(room.video_id&&room.playing&&!playing&&started){wantPlay=true;player.playVideo();}
 }
 async function pollRoom(){
   if(!roomCode)return;
@@ -706,19 +752,19 @@ if(urlRoom){$("roomJoinCode").value=urlRoom.toUpperCase();setTimeout(()=>joinRoo
 const PAGE_HASH={1:"#gaana",2:"#dhundo",3:"#chat"};
 function showPage(n,push){
   n=[1,2,3].includes(+n)?+n:1;
+  savePos();pageSwitchAt=Date.now();
   document.body.dataset.page=n;if(n===3&&typeof loadChat==="function")loadChat();
   document.querySelectorAll(".glassNav button").forEach(b=>b.classList.toggle("on",+b.dataset.go===n));
   if(push&&location.hash!==PAGE_HASH[n])history.pushState({page:n},"",PAGE_HASH[n]);
   window.scrollTo({top:0,behavior:"smooth"});
+  resumeSoon();
 }
 document.querySelectorAll(".glassNav button").forEach(b=>b.onclick=()=>showPage(+b.dataset.go,true));
 function pageFromHash(){return location.hash==="#dhundo"?2:location.hash==="#chat"?3:1;}
 history.replaceState({page:pageFromHash()},"",location.pathname+location.search+PAGE_HASH[pageFromHash()]);
 showPage(pageFromHash(),false);
-addEventListener("popstate",e=>{showPage((e.state&&e.state.page)||pageFromHash(),false);
-  /* back ke baad bhi gaana chalta rahe */
-  setTimeout(()=>{try{if(started&&ready&&!playing&&player.getPlayerState()!==YT.PlayerState.PAUSED)player.playVideo();}catch(err){}},400);});
-addEventListener("pageshow",e=>{if(e.persisted&&started&&ready){try{player.playVideo();}catch(err){}}});
+addEventListener("popstate",e=>{showPage((e.state&&e.state.page)||pageFromHash(),false);resumeSoon();});
+addEventListener("pageshow",()=>resumeSoon());
 
 /* 3D tilt — mouse / touch */
 const stage=$("stage");
