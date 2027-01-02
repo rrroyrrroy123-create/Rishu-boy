@@ -41,7 +41,7 @@ body.playing .ring{opacity:1;animation:ringBlink .5s ease-in-out infinite altern
  border:6px solid #000;box-shadow:0 34px 60px rgba(0,0,0,.75),inset 0 0 40px rgba(255,255,255,.06)}
 .disc::before{content:"";position:absolute;inset:0;border-radius:50%;
  background:conic-gradient(from 210deg,transparent 0deg,rgba(255,255,255,.20) 24deg,transparent 58deg,transparent 180deg,rgba(255,255,255,.12) 205deg,transparent 240deg)}
-body.playing .disc{animation:spin 3.4s linear infinite,beat .5s ease-in-out infinite alternate}
+body.playing .disc{animation:spin 14s linear infinite;will-change:rotate}
 @keyframes spin{to{rotate:360deg}}
 @keyframes beat{from{scale:1}to{scale:1.035}}
 .center{position:absolute;inset:31%;border-radius:50%;overflow:hidden;background:var(--gold);
@@ -104,7 +104,7 @@ footer a{color:var(--gold);text-decoration:none}
  border-radius:12px;padding:8px 11px;word-break:break-word}
 .msg b{color:var(--gold)}
 .chatHint{color:var(--muted);font-size:13px;font-style:italic}
-.liveCorner{position:fixed;top:12px;right:12px;z-index:99;background:rgba(20,13,5,.92);border:2px solid var(--gold);
+.liveCorner{pointer-events:none;position:fixed;top:12px;right:12px;z-index:99;background:rgba(20,13,5,.92);border:2px solid var(--gold);
  color:var(--cream);border-radius:999px;padding:8px 14px;font-size:15px;font-weight:bold;box-shadow:0 10px 28px rgba(0,0,0,.65)}
 .liveCorner i{display:inline-block;width:10px;height:10px;border-radius:50%;background:#e74c3c;margin-right:6px;animation:pulse 1.2s infinite}
 .liveCorner b{color:var(--gold);font-size:19px}
@@ -184,6 +184,64 @@ body:not([data-page="1"]) .glassIcon{width:56px;height:56px;border-radius:18px}
 body:not([data-page="1"]) .glassIcon svg{width:40px;height:40px}
 body:not([data-page="1"]) .eq,body:not([data-page="1"]) .vol{display:none}
 body.mp4:not([data-page="1"]) .stage{width:min(80vw,340px)}
+
+/* ===== Phone lag + touch fix: desktop look same, phone halka ===== */
+@media (max-width:700px),(pointer:coarse){
+ body{background-attachment:scroll}
+ .live,.liveCorner,.card,.steps,.pill,.modeBtn,.btn,.chip,.msg,#results li,.resultsList li,.row input,.chatTabs button{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+  background:linear-gradient(145deg,rgba(70,52,110,.82),rgba(35,28,70,.86))!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 8px 20px rgba(0,0,0,.32)}
+ .pill.on,.modeBtn.on,.btn.small.on{background:linear-gradient(145deg,#fff2c4,#f5c542)!important}
+ .glassIcon{backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+ .glassNav{backdrop-filter:blur(10px) saturate(150%);-webkit-backdrop-filter:blur(10px) saturate(150%);
+  background:linear-gradient(145deg,rgba(80,62,130,.78),rgba(40,32,80,.82))}
+ .stage{transition:none}
+ body.playing .ring{animation:ringBlinkM 1.2s ease-in-out infinite alternate}
+ @keyframes ringBlinkM{from{border-color:rgba(245,197,66,.25);opacity:.55}to{border-color:rgba(255,77,141,.8);opacity:1}}
+ body.playing #playBtn{animation:playBlinkM 1s ease-in-out infinite alternate}
+ @keyframes playBlinkM{from{transform:scale(1)}to{transform:scale(1.045)}}
+ .eq i{height:30px;transform-origin:bottom}
+ body.playing .eq i{animation:eqM .6s ease-in-out infinite alternate}
+ @keyframes eqM{from{transform:scaleY(.2);opacity:.55}to{transform:scaleY(1);opacity:1}}
+ /* Bade touch target — galat click na ho */
+ .btn{width:60px;height:60px}.small{width:52px;height:52px}
+ #playBtn{width:104px;height:104px}
+ .pill{min-height:50px;padding:13px 18px}
+ .chip{min-height:46px;padding:11px 15px}
+ .go{min-height:54px;padding:14px 20px}
+ .row input{min-height:54px;font-size:16px}
+ .modeBtn{min-height:64px}
+ .bigBtn{min-height:60px}
+ .chatTabs button{min-height:54px}
+ .glassNav button{min-height:58px;font-size:15px}
+ #results li,.resultsList li,#topResults li{padding:16px 14px;min-height:54px}
+ .controls{gap:18px}.pills{gap:11px}.chips{gap:9px}
+ .wrap{padding-bottom:132px}
+}
+.center iframe{pointer-events:none}
+body.mp4 .center iframe{pointer-events:auto}
+.stage{cursor:pointer}
+
+@media (max-width:700px){
+ .wrap{padding:14px 14px 132px;max-width:100%}
+ h1{font-size:42px}.glassIcon{width:68px;height:68px;border-radius:22px}.glassIcon svg{width:48px;height:48px}
+ .tag{font-size:15px}.steps{font-size:15px;line-height:1.55;padding:12px}
+ .stage{width:min(72vw,300px);margin-top:22px}
+ body.mp4 .stage{width:min(88vw,380px)}
+ body:not([data-page="1"]) .stage{width:min(40vw,160px)}
+ #now{font-size:18px;min-height:44px}
+ .controls{gap:10px;flex-wrap:nowrap;max-width:100%}
+ .btn{width:52px;height:52px}.small{width:44px;height:44px}#playBtn{width:88px;height:88px;font-size:34px}
+ .card{padding:14px;border-radius:22px;max-width:100%}
+ .topSearch{max-width:100%}.topSearch label{font-size:17px}
+ .row{gap:8px}.row input{padding:13px 14px}
+ .modeRow{gap:8px}.modeBtn{font-size:16px;padding:13px 4px}
+ .liveCorner{top:8px;right:8px;padding:6px 11px;font-size:13px}.liveCorner b{font-size:16px}
+ #chatBox{height:220px}.msg{font-size:15px}
+ footer{font-size:13px;padding:0 6px}
+ img,iframe{max-width:100%}
+}
 </style>
 </head>
 <body data-page="1">
@@ -406,7 +464,7 @@ async function heartbeat(){
   try{const r=await fetch("/api/retro/live?id="+encodeURIComponent(myId)+"&room="+encodeURIComponent(localStorage.getItem("retroRoom")||""));
     const d=await r.json();if(d.live){$("liveCornerCount").textContent=d.live;}}catch(e){}
 }
-heartbeat();setInterval(heartbeat,10000);
+heartbeat();setInterval(()=>{if(!document.hidden)heartbeat();},20000);
 
 function playQueue(i){
   if(!ready||!queue[i])return;
@@ -511,7 +569,7 @@ async function sendChat(){
 }
 $("chatBtn").onclick=sendChat;
 $("chatInput").addEventListener("keydown",e=>{if(e.key==="Enter")sendChat();});
-loadChat();setInterval(loadChat,3000);
+loadChat();setInterval(()=>{if(!document.hidden&&document.body.dataset.page==='3')loadChat();},3000);
 
 
 /* --- MP3 / MP4 mode --- */
@@ -580,7 +638,7 @@ async function pollRoom(){
       $("roomInside").style.display="none";$("roomHome").style.display="block";setChatScope("all");}
   }catch(e){}
 }
-setInterval(pollRoom,2500);
+setInterval(()=>{if(!document.hidden)pollRoom();},3000);
 $("roomMakeBtn").onclick=async()=>{
   $("roomMakeBtn").textContent="⏳ Room ban raha hai…";
   try{const d=await roomApi("create",{room_name:$("roomNameInput").value.trim()});if(d.ok){showRoom(d.room);roomSeq=d.room.seq;setChatScope("room");
@@ -647,7 +705,7 @@ if(urlRoom){$("roomJoinCode").value=urlRoom.toUpperCase();setTimeout(()=>joinRoo
 const PAGE_HASH={1:"#gaana",2:"#dhundo",3:"#chat"};
 function showPage(n,push){
   n=[1,2,3].includes(+n)?+n:1;
-  document.body.dataset.page=n;
+  document.body.dataset.page=n;if(n===3&&typeof loadChat==="function")loadChat();
   document.querySelectorAll(".glassNav button").forEach(b=>b.classList.toggle("on",+b.dataset.go===n));
   if(push&&location.hash!==PAGE_HASH[n])history.pushState({page:n},"",PAGE_HASH[n]);
   window.scrollTo({top:0,behavior:"smooth"});
@@ -666,11 +724,12 @@ const stage=$("stage");
 function tilt(x,y){
   const r=stage.getBoundingClientRect();
   const dx=(x-r.left)/r.width-.5, dy=(y-r.top)/r.height-.5;
-  stage.style.transform="rotateY("+(dx*22)+"deg) rotateX("+(-dy*22)+"deg)";
+  stage.style.transform="rotateY("+(dx*10)+"deg) rotateX("+(-dy*10)+"deg)";
 }
 addEventListener("mousemove",e=>tilt(e.clientX,e.clientY));
-addEventListener("touchmove",e=>{if(e.touches[0])tilt(e.touches[0].clientX,e.touches[0].clientY);},{passive:true});
+/* phone par tilt band — scroll aur tap smooth rahe */
 addEventListener("mouseleave",()=>stage.style.transform="");
+stage.addEventListener("click",()=>{if(!document.body.classList.contains("mp4"))$("playBtn").click();});
 </script>
 </body>
 </html>
