@@ -82,11 +82,17 @@ footer a{color:var(--gold);text-decoration:none}
 .chip{background:transparent;color:var(--muted);border:1px solid #6b4c14;border-radius:999px;
  padding:6px 12px;font-family:inherit;font-size:13px;cursor:pointer}
 #aiReply{color:var(--muted);font-style:italic;font-size:14px;margin-top:10px;min-height:18px}
-#results{list-style:none;margin-top:10px}
-#results li{padding:10px 12px;border:1px solid #4a340d;border-radius:12px;margin-top:8px;cursor:pointer;
+#results,.resultsList{list-style:none;margin-top:10px}
+#results li,.resultsList li{padding:10px 12px;border:1px solid #4a340d;border-radius:12px;margin-top:8px;cursor:pointer;
  font-size:14px;line-height:1.4;background:rgba(20,13,5,.6)}
-#results li:hover{border-color:var(--gold)}
-#results li.on{border-color:var(--pink);color:#ffd9e8}
+#results li:hover,.resultsList li:hover{border-color:var(--gold)}
+#results li.on,.resultsList li.on{border-color:var(--pink);color:#ffd9e8}
+/* Play button ke upar wala bada search — aate hi gaana dhundo aur chalao */
+.topSearch{max-width:520px;margin:16px auto 2px;text-align:left}
+.topSearch label{display:block;text-align:center;font-size:16px;font-weight:800;color:#ffe9a8;margin-bottom:8px}
+.topSearch .row input{font-size:17px;padding:15px 18px}
+.topSearch .go{font-size:17px;padding:15px 20px}
+#topResults li{font-size:15px;padding:13px 14px;text-align:left}
 #chatBox{height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px}
 .msg{font-size:14px;line-height:1.45;background:rgba(20,13,5,.65);border:1px solid #4a340d;
  border-radius:12px;padding:8px 11px;word-break:break-word}
@@ -136,7 +142,7 @@ body.playing{animation:none}
 h1{background:linear-gradient(180deg,#fff,#ffe9a8 55%,#f5c542);-webkit-background-clip:text;background-clip:text;color:transparent;
  text-shadow:none;letter-spacing:-1px}
 .logo,.tag{color:rgba(255,255,255,.82)}
-.live,.liveCorner,.card,.steps,.pill,.modeBtn,.btn,.chip,.msg,#results li,.row input{
+.live,.liveCorner,.card,.steps,.pill,.modeBtn,.btn,.chip,.msg,#results li,.resultsList li,.row input{
  background:linear-gradient(145deg,rgba(255,255,255,.22),rgba(255,255,255,.07) 50%,rgba(255,255,255,.14))!important;
  border:1px solid rgba(255,255,255,.42)!important;color:#fff;
  backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);
@@ -182,7 +188,7 @@ body.mp4:not([data-page="1"]) .stage{width:min(80vw,340px)}
   <h1>DJ Boy</h1>
   <p class="tag">Purane gaane, nayi feeling 🎶</p>
   <span class="live"><i></i> Live • Bilkul Free</span>
-  <p class="steps pageSec p1">1️⃣ Neeche gaana chuno &nbsp; 2️⃣ Bada <b style="color:#ff6b5e">lal button</b> dabao &nbsp; 3️⃣ Gaana bajega 🎶</p>
+  <p class="steps pageSec p1">1️⃣ Play ke upar gaana <b>search</b> karo &nbsp; 2️⃣ Gaane par tap karo, ya bada <b style="color:#ff6b5e">lal button</b> dabao &nbsp; 3️⃣ Gaana bajega 🎶</p>
 
   <div class="stage" id="stage">
     <div class="ring"></div><div class="ring r2"></div>
@@ -193,6 +199,15 @@ body.mp4:not([data-page="1"]) .stage{width:min(80vw,340px)}
   <div id="catLabel">Golden Era — Old Bollywood</div>
   <div id="now">Play dabao, gaane shuru 🎶</div>
   <div class="eq"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+
+  <div class="topSearch pageSec p1">
+    <label for="topSearchInput">🔍 Gaana Yahan Search Karein</label>
+    <div class="row">
+      <input id="topSearchInput" placeholder="Gaana ya singer ka naam likhein…" maxlength="120" autocomplete="off">
+      <button class="go" id="topSearchBtn">🔍 Search</button>
+    </div>
+    <ul id="topResults" class="resultsList"></ul>
+  </div>
 
   <div class="modeRow">
     <button class="modeBtn on" id="mp3Btn">🎧 MP3<br><small>Sirf Gaana</small></button>
@@ -382,7 +397,7 @@ $("vol").oninput=e=>{if(ready)player.setVolume(+e.target.value);};
 const myId=(localStorage.getItem("retroId")||Math.random().toString(36).slice(2)+Date.now().toString(36));
 localStorage.setItem("retroId",myId);
 async function heartbeat(){
-  try{const r=await fetch("/api/retro/live?id="+encodeURIComponent(myId));
+  try{const r=await fetch("/api/retro/live?id="+encodeURIComponent(myId)+"&room="+encodeURIComponent(localStorage.getItem("retroRoom")||""));
     const d=await r.json();if(d.live){$("liveCornerCount").textContent=d.live;}}catch(e){}
 }
 heartbeat();setInterval(heartbeat,10000);
@@ -390,34 +405,42 @@ heartbeat();setInterval(heartbeat,10000);
 function playQueue(i){
   if(!ready||!queue[i])return;
   queuePos=i;started=true;userPick=true;playlistMode=false;
-  document.querySelectorAll("#results li").forEach((el,j)=>el.classList.toggle("on",j===i));
+  document.querySelectorAll("#results li,#topResults li").forEach(el=>el.classList.toggle("on",Number(el.dataset.i)===i));
   $("catLabel").textContent="Tumhari Choice";
   $("now").textContent=queue[i].title;
   player.loadVideoById(queue[i].id);
 }
 function showResults(results,autoplay){
-  const ul=$("results");ul.innerHTML="";
+  /* dono jagah results dikhao: play ke upar wala + Dhundo page wala */
+  const lists=[$("results"),$("topResults")].filter(Boolean);
+  lists.forEach(ul=>ul.innerHTML="");
   /* duplicate + pehle baje gaane hatao — repeat nahi */
   const seen=new Set();
   queue=(results||[]).filter(r=>r&&r.id&&!seen.has(r.id)&&seen.add(r.id));
   const fresh=queue.filter(r=>!playedIds.includes(r.id));
   if(fresh.length)queue=fresh;
-  if(!queue.length){ul.innerHTML="<li>Gaana nahi mila, dusra naam try karo 🙏</li>";return;}
+  if(!queue.length){lists.forEach(ul=>ul.innerHTML="<li>Gaana nahi mila, dusra naam try karo 🙏</li>");return;}
   queue.forEach((r,i)=>{
-    const li=document.createElement("li");li.textContent="▶ "+r.title;
-    li.onclick=()=>playQueue(i);ul.appendChild(li);
+    lists.forEach(ul=>{
+      const li=document.createElement("li");li.textContent="▶ "+r.title;li.dataset.i=i;
+      li.onclick=()=>playQueue(i);ul.appendChild(li);
+    });
   });
   if(autoplay)playQueue(0);
 }
-async function doSearch(){
-  const q=$("searchInput").value.trim();if(!q)return;
-  $("results").innerHTML="<li>🔍 Dhund raha hoon…</li>";
+async function doSearch(fromTop){
+  const q=(fromTop?$("topSearchInput"):$("searchInput")).value.trim();if(!q)return;
+  /* dono search box me wahi naam rakho */
+  $("searchInput").value=q;$("topSearchInput").value=q;
+  [$("results"),$("topResults")].forEach(ul=>{if(ul)ul.innerHTML="<li>🔍 Dhund raha hoon…</li>";});
   try{const r=await fetch("/api/retro/search?q="+encodeURIComponent(q));
     showResults((await r.json()).results,false);}
-  catch(e){$("results").innerHTML="<li>Search fail ho gaya, phir try karo 🙏</li>";}
+  catch(e){[$("results"),$("topResults")].forEach(ul=>{if(ul)ul.innerHTML="<li>Search fail ho gaya, phir try karo 🙏</li>";});}
 }
-$("searchBtn").onclick=doSearch;
-$("searchInput").addEventListener("keydown",e=>{if(e.key==="Enter")doSearch();});
+$("searchBtn").onclick=()=>doSearch(false);
+$("searchInput").addEventListener("keydown",e=>{if(e.key==="Enter")doSearch(false);});
+$("topSearchBtn").onclick=()=>doSearch(true);
+$("topSearchInput").addEventListener("keydown",e=>{if(e.key==="Enter")doSearch(true);});
 
 const MOODS=["😢 Sad purane","💖 Romantic 90s","🌾 Punjabi party","🌙 Lo-fi chill","💈 Salon retro","🙏 Bhajan"];
 MOODS.forEach(m=>{
