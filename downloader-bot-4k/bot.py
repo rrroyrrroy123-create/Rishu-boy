@@ -169,6 +169,33 @@ def _gemini_song_query(prompt: str) -> tuple[str, str, str]:
     return (prompt + " songs") if prompt else "old bollywood songs", "Tumhari choice ke gaane dhund diye 🎶", "smart"
 
 
+def _djboy_icon_png(size):
+    """DJ Boy icon server khud banata hai (koi binary file repo me nahi chahiye)."""
+    import struct, zlib
+    rows = []
+    c = size / 2
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            d = ((x - c) ** 2 + (y - c) ** 2) ** 0.5
+            if d < size * 0.07:
+                rgb = (20, 13, 5)
+            elif d < size * 0.17:
+                rgb = (245, 197, 66)
+            elif d < size * 0.40:
+                rgb = (13, 13, 13)
+            elif d < size * 0.44:
+                rgb = (245, 197, 66)
+            else:
+                rgb = (20, 13, 5)
+            row += bytes(rgb)
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
 class HealthHandler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode()
@@ -199,6 +226,37 @@ class HealthHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+        if path == "/manifest.webmanifest":
+            return self._json({
+                "name": "DJ Boy", "short_name": "DJ Boy",
+                "description": "DJ Boy — non-stop gaane, room aur live chat",
+                "start_url": "/djboy", "scope": "/", "display": "standalone",
+                "background_color": "#140d05", "theme_color": "#140d05",
+                "icons": [
+                    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+                ],
+            })
+        if path == "/sw.js":
+            body = (b"self.addEventListener('install',e=>self.skipWaiting());"
+                    b"self.addEventListener('activate',e=>e.waitUntil(clients.claim()));"
+                    b"self.addEventListener('fetch',e=>{"
+                    b"if(e.request.method!=='GET'||e.request.url.includes('/api/'))return;"
+                    b"e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)));});")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path in ("/icon-192.png", "/icon-512.png"):
+            body = _djboy_icon_png(512 if "512" in path else 192)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/retro/live":
             return self._json({"live": _live_for_room((qs.get("room") or [""])[0], (qs.get("id") or [""])[0])})
         if path == "/api/retro/chat":

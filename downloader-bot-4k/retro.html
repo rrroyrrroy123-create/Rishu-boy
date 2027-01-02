@@ -11,6 +11,11 @@
 <meta property="og:description" content="DJ Boy par ek click me gaana search karo aur suno. Apna room banao, doston ke saath ek saath suno.">
 <meta property="og:url" content="https://djboy.dpdns.org/">
 <meta name="application-name" content="DJ Boy">
+<meta name="theme-color" content="#140d05">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='48' fill='%23111'/%3E%3Ccircle cx='50' cy='50' r='20' fill='%23f5c542'/%3E%3C/svg%3E">
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
@@ -278,7 +283,10 @@ body.mp4 .center iframe{pointer-events:auto}
   <div class="modeRow">
     <button class="modeBtn on" id="mp3Btn">🎧 MP3<br><small>Sirf Gaana</small></button>
     <button class="modeBtn" id="mp4Btn">📺 MP4<br><small>Video Dekho</small></button>
+    <button class="modeBtn" id="pipBtn">🪟 Background<br><small>Chhoti Screen</small></button>
   </div>
+  <button class="bigBtn" id="installBtn" style="display:none;background:linear-gradient(145deg,#fff2c4,#f5c542);color:#231603">📱 DJ Boy App Install Karo — Background Ke Liye Best</button>
+  <p class="chatHint" style="text-align:center;margin-top:6px">Background me gaana chahiye to 🪟 Background dabao, phir Home dabao — gaana chhoti screen me chalta rahega 🎶</p>
   <div class="controls">
     <button class="btn small" id="shuffleBtn" title="Shuffle">🔀</button>
     <button class="btn" id="prevBtn" title="Pichhla">⏮</button>
@@ -377,7 +385,7 @@ let wantPlay=false,lastPos=0,lastPosVideo="",pageSwitchAt=0;
 function savePos(){try{if(!ready||!player)return;const t=player.getCurrentTime(),d=player.getVideoData();
   if(t>0&&d&&d.video_id){lastPos=t;lastPosVideo=d.video_id;}}catch(e){}}
 function resumeSame(){
-  if(!wantPlay||!ready||!player||document.hidden)return;
+  if(!wantPlay||!ready||!player)return;
   try{
     if(player.getPlayerState()===YT.PlayerState.PLAYING)return;
     const d=player.getVideoData(),t=player.getCurrentTime()||0;
@@ -389,11 +397,54 @@ function resumeSame(){
 function resumeSoon(){[350,900,1800].forEach(ms=>setTimeout(resumeSame,ms));}
 setInterval(()=>{if(playing)savePos();},1000);
 document.addEventListener("visibilitychange",()=>{
-  if(document.hidden){savePos();}
-  else{resumeSoon();if(typeof pollRoom==="function"&&typeof roomCode!=="undefined"&&roomCode)pollRoom();}
+  if(document.hidden){savePos();if(wantPlay){keepAlive(true);resumeSoon();}}
+  else{resumeSoon();if(wantPlay)wakeLock(true);if(typeof pollRoom==="function"&&typeof roomCode!=="undefined"&&roomCode)pollRoom();}
 });
 addEventListener("pagehide",savePos);
 addEventListener("focus",resumeSoon);
+addEventListener("pageshow",e=>{if(e.persisted)resumeSoon();});
+/* --- Background bundle: tab/background/back par gaana chalane ki poori koshish --- */
+/* 1) Worker timer: background tab me normal timer slow ho jata hai, worker wala chalta rehta hai */
+try{
+  const _w=new Worker(URL.createObjectURL(new Blob(["setInterval(()=>postMessage(1),4000)"],{type:"text/javascript"})));
+  _w.onmessage=()=>{if(wantPlay&&ready&&player){savePos();try{if(player.getPlayerState()!==YT.PlayerState.PLAYING)resumeSame();}catch(e){}}};
+}catch(e){}
+/* 2) Silent keep-alive audio: browser ka audio session zinda rakhta hai, notification controls bhi milte hain */
+let _keepAudio=null;
+function keepAlive(on){
+  try{
+    if(on){
+      if(!_keepAudio){
+        const sr=8000,n=sr,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
+        const ws=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
+        ws(0,"RIFF");v.setUint32(4,36+n*2,true);ws(8,"WAVEfmt ");v.setUint32(16,16,true);
+        v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);
+        v.setUint16(32,2,true);v.setUint16(34,16,true);ws(36,"data");v.setUint32(40,n*2,true);
+        _keepAudio=new Audio(URL.createObjectURL(new Blob([buf],{type:"audio/wav"})));
+        _keepAudio.loop=true;_keepAudio.volume=0.01;
+      }
+      _keepAudio.play().catch(()=>{});
+    }else if(_keepAudio){_keepAudio.pause();}
+  }catch(e){}
+}
+/* 3) Wake Lock: gaana chalte time screen band nahi hogi */
+let _wakeLock=null;
+async function wakeLock(on){
+  try{
+    if(on&&"wakeLock" in navigator&&!document.hidden&&!_wakeLock){
+      _wakeLock=await navigator.wakeLock.request("screen");
+      _wakeLock.addEventListener("release",()=>{_wakeLock=null;});
+    }else if(!on&&_wakeLock){await _wakeLock.release();_wakeLock=null;}
+  }catch(e){_wakeLock=null;}
+}
+/* 4) PWA install: home screen app banega, background ke liye best */
+let _installPrompt=null;
+addEventListener("beforeinstallprompt",e=>{e.preventDefault();_installPrompt=e;const b=$("installBtn");if(b)b.style.display="block";});
+document.addEventListener("DOMContentLoaded",()=>{
+  const b=$("installBtn");
+  if(b)b.onclick=async()=>{if(!_installPrompt)return;_installPrompt.prompt();await _installPrompt.userChoice;_installPrompt=null;b.style.display="none";};
+});
+if("serviceWorker" in navigator){addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(()=>{}));}
 let queue=[],queuePos=-1,userPick=false,playlistMode=false,backNav=false;const backStack=[];let curTrack=null;
 /* Anti-repeat: baje hue gaane yaad rakho, wahi phir aaye to auto-skip */
 const playedIds=[];let lastVideoId="";
@@ -425,17 +476,24 @@ function onYouTubeIframeAPIReady(){
   player=new YT.Player("player",{width:"100%",height:"100%",
     playerVars:{listType:"playlist",list:CATS[0].list,rel:0,playsinline:1},
     events:{
-      onReady:()=>{ready=true;player.setVolume(80);try{player.cuePlaylist({list:CATS[cur].list,listType:"playlist",index:randomIndex()});player.setShuffle(true);}catch(e){}},
+      onReady:()=>{ready=true;player.setVolume(80);
+        try{const f=player.getIframe();f.setAttribute("allow","autoplay; encrypted-media; picture-in-picture; fullscreen");f.setAttribute("allowfullscreen","");}catch(e){}try{player.cuePlaylist({list:CATS[cur].list,listType:"playlist",index:randomIndex()});player.setShuffle(true);}catch(e){}},
       onStateChange:e=>{
         playing=e.data===YT.PlayerState.PLAYING;
-        if(playing){wantPlay=true;savePos();
+        if(playing){wantPlay=true;savePos();keepAlive(true);wakeLock(true);
           try{if("mediaSession" in navigator){navigator.mediaSession.playbackState="playing";
             const md=player.getVideoData();
-            navigator.mediaSession.metadata=new MediaMetadata({title:(md&&md.title)||"DJ Boy",artist:"DJ Boy",album:"DJ Boy"});
-            navigator.mediaSession.setActionHandler("play",()=>{wantPlay=true;player.playVideo();});
-            navigator.mediaSession.setActionHandler("pause",()=>{wantPlay=false;player.pauseVideo();});
+            navigator.mediaSession.metadata=new MediaMetadata({title:(md&&md.title)||"DJ Boy",artist:"DJ Boy",album:"DJ Boy",
+              artwork:md&&md.video_id?[{src:"https://i.ytimg.com/vi/"+md.video_id+"/hqdefault.jpg",sizes:"480x360",type:"image/jpeg"}]:[]});
+            navigator.mediaSession.setActionHandler("play",()=>{wantPlay=true;keepAlive(true);player.playVideo();});
+            navigator.mediaSession.setActionHandler("pause",()=>{wantPlay=false;keepAlive(false);wakeLock(false);player.pauseVideo();});
             navigator.mediaSession.setActionHandler("nexttrack",()=>$("nextBtn").click());
-            navigator.mediaSession.setActionHandler("previoustrack",()=>$("prevBtn").click());}}catch(err){}
+            navigator.mediaSession.setActionHandler("previoustrack",()=>$("prevBtn").click());
+            navigator.mediaSession.setActionHandler("seekbackward",d=>{try{player.seekTo(Math.max(0,player.getCurrentTime()-(d.seekOffset||10)),true);}catch(e){}});
+            navigator.mediaSession.setActionHandler("seekforward",d=>{try{player.seekTo(player.getCurrentTime()+(d.seekOffset||10),true);}catch(e){}});
+            navigator.mediaSession.setActionHandler("seekto",d=>{try{if(d.seekTime!=null)player.seekTo(d.seekTime,true);}catch(e){}});
+            try{const dur=player.getDuration();if(dur>0)navigator.mediaSession.setPositionState({duration:dur,position:Math.min(player.getCurrentTime()||0,dur),playbackRate:1});}catch(e){}
+          }}catch(err){}
         }
         if(e.data===YT.PlayerState.PAUSED){
           savePos();
@@ -486,7 +544,7 @@ function onYouTubeIframeAPIReady(){
     }});
 }
 $("playBtn").onclick=()=>{if(!ready)return;
-  if(playing){wantPlay=false;savePos();player.pauseVideo();}
+  if(playing){wantPlay=false;savePos();keepAlive(false);wakeLock(false);player.pauseVideo();}
   else{wantPlay=true;if(!started){loadShuffled();}else resumeSame();}};
 $("nextBtn").onclick=()=>{if(!ready)return;started=true;wantPlay=true;
   if(queue.length&&queuePos<queue.length-1)playQueue(queuePos+1);else player.nextVideo();};
@@ -625,6 +683,18 @@ function setMode(mp4){
   localStorage.setItem("retroMode",mp4?"mp4":"mp3");
   savePos();pageSwitchAt=Date.now();resumeSoon();
 }
+$("pipBtn").onclick=async()=>{
+  setMode(true);
+  if(!started||!playing){$("playBtn").click();}
+  $("now").textContent="🪟 Video bada ho raha hai… ab Home dabao, gaana chhoti screen me chalta rahega 🎶";
+  try{
+    const f=player&&player.getIframe();
+    if(f&&f.requestFullscreen){await f.requestFullscreen();}
+    else if(f&&f.webkitRequestFullscreen){f.webkitRequestFullscreen();}
+  }catch(e){
+    $("now").textContent="🪟 Video par tap karke fullscreen karo, phir Home dabao — gaana chhoti screen me chalega 🎶";
+  }
+};
 $("mp3Btn").onclick=()=>setMode(false);
 $("mp4Btn").onclick=()=>setMode(true);
 setMode(localStorage.getItem("retroMode")==="mp4");
