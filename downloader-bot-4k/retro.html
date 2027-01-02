@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DJ Boy — Non-Stop Gaane, Liquid Glass Style</title>
+<title>DJ Boy — Non-Stop Gaane, Salon Radio Style</title>
 <meta name="description" content="DJ Boy — ek click me non-stop gaane. Golden Era, 90s, Salon, Punjabi, Lo-fi, custom room aur live chat. Bilkul free.">
 <link rel="canonical" href="https://djboy.dpdns.org/">
 <meta property="og:site_name" content="DJ Boy">
@@ -249,6 +249,58 @@ body.mp4 .center iframe{pointer-events:auto}
  footer{font-size:13px;padding:0 6px}
  img,iframe{max-width:100%}
 }
+
+/* ===== SalonSongs jaisa clean retro salon-radio look (sirf look, features same) ===== */
+:root{--gold:#b8862b;--cream:#fff8e7;--muted:#7a5a35;--red:#a52a21;--pink:#a52a21}
+body{font-family:Georgia,'Times New Roman',serif;color:#3a2410;
+ background:radial-gradient(800px 500px at 50% -5%,#fff3d6,transparent 60%),
+ linear-gradient(180deg,#f7ead0,#efdcba 55%,#e8d0a4);background-attachment:scroll}
+body.playing{animation:none}
+.wrap{max-width:600px}
+.glassIcon{width:64px;height:64px;border-radius:50%;background:#fff8e7;border:2px solid #b8862b;
+ backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:0 8px 22px rgba(90,55,10,.22)}
+.glassIcon svg{width:44px;height:44px}
+.logo{color:#8a6428;letter-spacing:3px;font-size:13px}
+h1{background:none;-webkit-background-clip:initial;background-clip:initial;color:#6d1f18;
+ font-family:Georgia,'Times New Roman',serif;letter-spacing:0;text-shadow:0 2px 0 #fff3d6}
+.tag{color:#7a5a35;font-size:17px}
+.quote{margin:12px auto 2px;max-width:460px;color:#6d4a22;font-style:italic;font-size:15px;line-height:1.6;
+ border-top:1px solid #c9a45c;border-bottom:1px solid #c9a45c;padding:9px 12px}
+.live,.liveCorner,.card,.steps,.pill,.modeBtn,.btn,.chip,.msg,#results li,.resultsList li,.row input,.chatTabs button{
+ background:#fffaf0!important;border:1.5px solid #c9a45c!important;color:#3a2410!important;
+ backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+ box-shadow:0 6px 18px rgba(90,55,10,.14)}
+.live{color:#a52a21!important;font-weight:bold;letter-spacing:2px}
+.liveCorner{color:#6d1f18!important}.liveCorner b{color:#a52a21}
+.card{border-radius:18px}.steps{border-radius:14px;border-style:dashed!important;font-size:15px}
+.card h2,#catLabel,#playLabel{color:#6d1f18}
+#now{color:#3a2410;font-weight:bold}
+.chatHint,#aiReply{color:#7a5a35}
+.topSearch label{color:#6d1f18}
+.row input{color:#3a2410!important}.row input::placeholder{color:#a07c4a}
+.pill.on,.modeBtn.on,.btn.small.on,.chatTabs button.on{background:#a52a21!important;color:#fff8e7!important;border-color:#a52a21!important}
+.go,.roomJoin{background:#b8862b!important;color:#fff8e7!important;box-shadow:0 6px 16px rgba(90,55,10,.25)}
+.roomMake{background:#a52a21!important;color:#fff8e7!important;box-shadow:0 8px 20px rgba(165,42,33,.35)}
+#playBtn{background:#a52a21!important;border-color:#7c1d16!important;box-shadow:0 10px 26px rgba(165,42,33,.4)}
+body.playing #playBtn{animation:none}
+.ring{display:none}
+.stage{width:min(68vw,300px);margin-top:24px}
+.disc{border-color:#3a2410;box-shadow:0 18px 36px rgba(90,55,10,.35)}
+.center{border-color:#b8862b;background:#f5c542}
+.eq i{background:linear-gradient(#a52a21,#b8862b)}
+.glassNav{background:#fffaf0;border:1.5px solid #c9a45c;backdrop-filter:none;-webkit-backdrop-filter:none;
+ box-shadow:0 12px 30px rgba(90,55,10,.28);border-radius:24px}
+.glassNav button{color:#6d4a22}
+.glassNav button.on{background:#a52a21;color:#fff8e7;box-shadow:none}
+footer{color:#7a5a35}footer a{color:#a52a21}
+.msg b{color:#a52a21}
+#roomCode{color:#a52a21}#roomName{color:#6d1f18}
+@media (max-width:700px){
+ h1{font-size:44px}.stage{width:min(66vw,280px)}
+ body.mp4 .stage{width:min(90vw,400px)}
+ body:not([data-page="1"]) .stage{width:min(50vw,205px)}
+ .glassIcon{width:56px;height:56px}
+}
 </style>
 </head>
 <body data-page="1">
@@ -257,8 +309,9 @@ body.mp4 .center iframe{pointer-events:auto}
   <div class="glassIcon" aria-hidden="true"><svg viewBox="0 0 64 64"><defs><linearGradient id="djg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#ffd76a"/><stop offset="1" stop-color="#ff4d8d"/></linearGradient></defs><circle cx="32" cy="32" r="21" fill="none" stroke="url(#djg)" stroke-width="5"/><circle cx="32" cy="32" r="6" fill="url(#djg)"/><path d="M42 12v22" stroke="#fff" stroke-width="5" stroke-linecap="round"/><circle cx="37" cy="36" r="6" fill="#fff"/></svg></div>
   <div class="logo">★ DJ BOY • Non-Stop Music ★</div>
   <h1>DJ Boy</h1>
-  <p class="tag">Purane gaane, nayi feeling 🎶</p>
-  <span class="live"><i></i> Live • Bilkul Free</span>
+  <p class="tag">Purane gaane, wahi purani feeling — press play 🎶</p>
+  <p class="quote">“Radio on karo, gaana apne aap chalega — bilkul purane salon wali feeling.”</p>
+  <span class="live"><i></i> ON AIR • Bilkul Free</span>
   <p class="steps pageSec p1">1️⃣ Play ke upar gaana <b>search</b> karo &nbsp; 2️⃣ Gaane par tap karo, ya bada <b style="color:#ff6b5e">lal button</b> dabao &nbsp; 3️⃣ Gaana bajega 🎶</p>
 
   <div class="stage" id="stage">
